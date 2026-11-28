@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:image/image.dart' as img;
@@ -68,10 +68,10 @@ class LivelyOcrRoute {
   };
 
   Future<LivelyOcrOutcome> run({
-    required File imageFile,
+    required Uint8List imageBytes,
     required OcrPageResult pageResult,
   }) async {
-    final photo = img.decodeImage(await imageFile.readAsBytes());
+    final photo = img.decodeImage(imageBytes);
     if (photo == null) {
       return LivelyOcrOutcome(
         extraction: null,
@@ -100,9 +100,7 @@ class LivelyOcrRoute {
         failureReason: 'パネルを切り出せませんでした',
       );
     }
-    final dir = Directory.systemTemp.createTempSync('lively_ocr_');
-    try {
-      final panelResult = await _recognize(dir, 'panel', panel);
+    final panelResult = await _recognize('panel', panel);
       final anchor = LivelyAnchor.detect(panelResult.elements);
       if (anchor == null) {
         return LivelyOcrOutcome(
@@ -117,7 +115,6 @@ class LivelyOcrRoute {
         rows: panelRows,
       );
       final counters = await _readBlock(
-        dir,
         panel,
         anchor,
         livelyCounterBlockP,
@@ -130,7 +127,6 @@ class LivelyOcrRoute {
         },
       );
       final combos = await _readBlock(
-        dir,
         panel,
         anchor,
         livelyComboBlockP,
@@ -138,7 +134,6 @@ class LivelyOcrRoute {
         const <LivelyRow>{LivelyRow.combo},
       );
       final scoreValues = await _readBlock(
-        dir,
         panel,
         anchor,
         livelyScoreBlockP,
@@ -153,8 +148,12 @@ class LivelyOcrRoute {
         sourceElementCount: pageResult.elements.length,
       );
       return LivelyOcrOutcome(extraction: extraction, regionOcr: titleRegion);
-    } finally {
-      _deleteQuietly(dir);
+    } on OcrEngineException {
+      return LivelyOcrOutcome(
+        extraction: null,
+        regionOcr: titleRegion,
+        failureReason: 'OCR 認識に失敗しました',
+      );
     }
   }
 
@@ -163,7 +162,6 @@ class LivelyOcrRoute {
   /// WHY 失敗を握りつぶすか: ブロック 1 本が落ちても他のパスで読める
   /// （統合の意味がそこにある）。落ちたことは値が欠けることで現れる。
   Future<Map<LivelyRow, LivelyRead>> _readBlock(
-    Directory dir,
     img.Image panel,
     LivelyAnchor anchor,
     Rect blockP,
@@ -174,7 +172,7 @@ class LivelyOcrRoute {
     final crop = LivelyImageOps.cropEnhanced(panel, rect, height);
     if (crop == null) return const {};
     try {
-      final result = await _recognize(dir, 'block', crop);
+      final result = await _recognize('block', crop);
       final width = (result.imageWidth ?? crop.width).toDouble();
       final heightPx = (result.imageHeight ?? crop.height).toDouble();
       if (width <= 0 || heightPx <= 0) return const {};
@@ -192,13 +190,11 @@ class LivelyOcrRoute {
   }
 
   Future<OcrPageResult> _recognize(
-    Directory dir,
     String name,
     img.Image image,
   ) async {
-    final file = File('${dir.path}${Platform.pathSeparator}$name.jpg');
-    await file.writeAsBytes(img.encodeJpg(image, quality: jpegQuality));
-    return engine.recognize(file);
+    final jpgBytes = img.encodeJpg(image, quality: jpegQuality);
+    return engine.recognize(jpgBytes);
   }
 
   /// パネルより上を曲名帯として渡す（曲名はパネルの外にある）。
@@ -244,11 +240,4 @@ class LivelyOcrRoute {
     failures: const <String, String>{},
   );
 
-  void _deleteQuietly(Directory dir) {
-    try {
-      dir.deleteSync(recursive: true);
-    } on FileSystemException {
-      // 一時ファイルの掃除失敗は処理結果に影響しない。
-    }
-  }
 }

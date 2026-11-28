@@ -5,7 +5,7 @@
 /// FieldExtractor.extractWithRegions が担当する。
 library;
 
-import 'dart:io';
+import 'dart:typed_data';
 
 import '../models/ocr_models.dart';
 import 'field_extractor.dart';
@@ -48,7 +48,7 @@ class RegionOcrRunner {
   /// に記録して計測レポートの根拠にする（マージでは未抽出扱いになるだけ）。
   Future<RegionOcrResult> run(
     OcrPageResult pageResult,
-    File imageFile, {
+    Uint8List encodedImageBytes, {
     Set<RegionTarget>? targets,
     AnchorRegistration? anchors,
     LayoutKind layoutKind = LayoutKind.hcV1,
@@ -90,7 +90,7 @@ class RegionOcrRunner {
         );
         try {
           final page = await engine.recognizeRegion(
-            imageFile,
+            encodedImageBytes,
             pixelRect,
             script: spec.script,
             pixelScale: spec.pixelScale,
@@ -118,7 +118,7 @@ class RegionOcrRunner {
           );
           try {
             final page = await engine.recognizeRegion(
-              imageFile,
+              encodedImageBytes,
               pixelRect,
               script: spec.script,
               pixelScale: spec.pixelScale,

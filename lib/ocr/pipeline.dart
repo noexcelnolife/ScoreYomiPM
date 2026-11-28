@@ -4,6 +4,7 @@
 // を統合するパイプライン。
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import '../models/ocr_models.dart';
 import 'field_extractor.dart';
@@ -25,19 +26,20 @@ enum OcrPipelineStage { preProcess, fieldOcr, songMatching }
 
 /// OCR パイプラインの実行コンテキスト。
 class OcrPipelineContext {
-  /// 入力画像ファイル（ST-1.5 補正適用時は補正後ファイルへ差し替わる）。
+  /// 入力画像バイト列（PNG/JPEG エンコード済み）。
   ///
-  /// WHY 可変: ST-1.5 ロール補正（幾何補正 Phase 1・01a207fc）で正立化した
-  /// 一時ファイルへ差し替えたうえで後段ステージへ渡すため。補正なし経路は
-  /// 生成時の値のまま（現行挙動不変）。
-  File imageFile;
+  /// WHY 不可変: P3 バイト入力化により、UI 層で 1 回だけファイルを読み
+  /// 出し、パイプライン全体でバイト列を素通しする。ST-1.5 ロール補正や
+  /// 前処理で変更が必要な場合は新しいバイト列へ差し替える（temp ファイル
+  /// は作らず、メモリ上で完結させる）。
+  Uint8List imageBytes;
 
   /// ST-1 分類結果。fieldOcr でレイアウト種別（hc_v1 / ac_v1）と使用する
   /// アンカーパック版を決定するため保持する。
   InputImageClass? imageClass;
 
-  /// 前処理済み画像ファイル（PNG 再エンコード、temp ファイル）。
-  File? preprocessedImageFile;
+  /// 前処理済み画像バイト列（portraitWithEmbedded / rotatedPortrait のみ設定）。
+  Uint8List? preprocessedImageBytes;
 
   /// フルページ OCR 結果（生要素列）。
   OcrPageResult? pageResult;
@@ -93,7 +95,7 @@ class OcrPipelineContext {
   /// 分類由来。fieldOcr が寸法欠落でスキップされた場合は null のまま。
   LayoutKind? layoutKind;
 
-  OcrPipelineContext({required this.imageFile});
+  OcrPipelineContext({required this.imageBytes});
 }
 
 /// OCR パイプライン。
@@ -180,10 +182,10 @@ class OcrPipeline {
   /// [OcrPipelineContext.layoutMismatchFlag] に記録される（裁定 D・警告して
   /// 処理継続・遮断しない）。
   Future<OcrPipelineContext> run(
-    File imageFile, {
+    Uint8List imageBytes, {
     InputLayoutHint? layoutHint,
   }) async {
-    final context = OcrPipelineContext(imageFile: imageFile);
+    final context = OcrPipelineContext(imageBytes: imageBytes);
     context.layoutHint = layoutHint;
 
     // ST-1.5 ロール補正（幾何補正 Phase 1・01a207fc）。acV1 ヒント経路
@@ -194,7 +196,7 @@ class OcrPipeline {
     // する一方、デジタル取り込み経路は無傾きのため補正不要。hint 無し経路
     // （共有インテント）は既存 30 画像ベンチとバイト等価を維持し回帰ゼロに
     // する（設計 §3）。
-    final correctedTemp = _applyRollCorrection(context);
+    final correctedBytes = _applyRollCorrection(context);
     try {
       for (final stage in _implementedStages) {
         switch (stage) {
@@ -210,7 +212,7 @@ class OcrPipeline {
         }
       }
     } finally {
-      _deleteRollCorrectedTemp(correctedTemp, originalPath: imageFile.path);
+      // メモリ内バイト列のため、一時ファイルのクリーンアップは不要。
     }
 
     return context;
@@ -218,36 +220,35 @@ class OcrPipeline {
 
   /// ST-1.5 ロール補正を適用する（acV1 ヒント時のみ）。
   ///
-  /// 戻り値は補正で作られた一時ファイル（補正なし・失敗時は null）。
-  /// 成功時は [OcrPipelineContext.imageFile] を補正後ファイルへ差し替える。
-  File? _applyRollCorrection(OcrPipelineContext context) {
+  /// 補正成功時は [OcrPipelineContext.imageBytes] を補正後バイト列へ差し替える。
+  /// 失敗時は元バイト列のまま（現行動作）。
+  Uint8List? _applyRollCorrection(OcrPipelineContext context) {
     if (context.layoutHint != InputLayoutHint.acV1) {
       return null;
     }
+    // RollCorrector.maybeUpright は File を受け取るため、一時ファイルを
+    // 作成して補正後バイト列を読み戻す（P3 バイト入力化に伴い、
+    // RollCorrector 側も Uint8List 対応予定だが、当面は temp ファイル経由）。
+    final tempFile = File('${Directory.systemTemp.path}/roll_temp_${DateTime.now().microsecondsSinceEpoch}.jpg');
     try {
-      final corrected = rollCorrector.maybeUpright(context.imageFile);
+      await tempFile.writeAsBytes(context.imageBytes);
+      final corrected = rollCorrector.maybeUpright(tempFile);
       if (corrected == null) {
         return null;
       }
-      context.imageFile = corrected;
-      return corrected;
+      final correctedBytes = corrected.readAsBytesSync();
+      context.imageBytes = correctedBytes;
+      return correctedBytes;
     } catch (_) {
-      // WHY fail-safe: 補正に失敗しても OCR 本体を現行動作（元ファイル）で
+      // WHY fail-safe: 補正に失敗しても OCR 本体を現行動作（元バイト列）で
       // 完走させる（設計 §3・遮断しない）。
       return null;
-    }
-  }
-
-  /// 補正一時ファイルを削除する。
-  ///
-  /// WHY 同一パス保護: 補正器が入力ファイルと同じパスを返した（または戻り値
-  /// が null の）場合に呼び出し元の入力ファイルを誤削除しない。
-  void _deleteRollCorrectedTemp(File? temp, {required String originalPath}) {
-    if (temp == null || temp.path == originalPath) {
-      return;
-    }
-    if (temp.existsSync()) {
-      temp.deleteSync();
+    } finally {
+      try {
+        tempFile.deleteSync();
+      } on FileSystemException {
+        // 一時ファイル削除失敗は処理結果に影響しない。
+      }
     }
   }
 
@@ -261,8 +262,22 @@ class OcrPipeline {
 
   Future<void> _runPreProcess(OcrPipelineContext context) async {
     final preprocessor = InputPreprocessor();
-    final cls = preprocessor.classify(context.imageFile);
-    context.imageClass = cls;
+    // classify は File を受け取るため一時ファイル経由（RollCorrector と同様、
+    // 当面は temp ファイルを使用し、後続で InputPreprocessor も Uint8List 対応予定）。
+    final tempFile = File(
+      '${Directory.systemTemp.path}/classify_temp_${DateTime.now().microsecondsSinceEpoch}.jpg',
+    );
+    try {
+      await tempFile.writeAsBytes(context.imageBytes);
+      final cls = preprocessor.classify(tempFile);
+      context.imageClass = cls;
+    } finally {
+      try {
+        tempFile.deleteSync();
+      } on FileSystemException {
+        // 一時ファイル削除失敗は処理結果に影響しない。
+      }
+    }
 
     // WHY 分類直後に整合判定: 不一致フラグは「ST-1 分類から期待されるレイ
     // アウト」と「hint」の不一致であり、分類が確定したこの時点で判定するの
@@ -300,12 +315,27 @@ class OcrPipeline {
     switch (cls) {
       case InputImageClass.landscapePlayShare:
       case InputImageClass.arcadeResultFrame:
-        // プレーシェア・アーケード実機結果画面とも前処理不要（元ファイルをそのまま使用）
+        // プレーシェア・アーケード実機結果画面とも前処理不要（元バイト列をそのまま使用）
         break;
       case InputImageClass.portraitWithEmbedded:
       case InputImageClass.rotatedPortrait:
-        final result = await preprocessor.preprocess(context.imageFile);
-        context.preprocessedImageFile = result.preprocessedFile;
+        final preprocessTemp = File(
+          '${Directory.systemTemp.path}/preprocess_temp_${DateTime.now().microsecondsSinceEpoch}.jpg',
+        );
+        try {
+          await preprocessTemp.writeAsBytes(context.imageBytes);
+          final result = await preprocessor.preprocess(preprocessTemp);
+          context.preprocessedImageBytes = result.preprocessedFile.readAsBytesSync();
+        } finally {
+          try {
+            preprocessTemp.deleteSync();
+          } on FileSystemException {
+            // 一時ファイル削除失敗は処理結果に影響しない。
+          }
+          // 前処理結果の一時ファイルもクリーンアップ（preprocess 内部で作成された
+          // tmpFile は preprocess 側で管理されているため、ここでは result のみを
+          // 読み取ってバイト列化し、temp ファイルは cut-over しない）。
+        }
         break;
     }
   }
@@ -325,11 +355,11 @@ class OcrPipeline {
   /// 以降の ST-5/ST-6（曲名照合）と FR-3 は H&C と完全に共通。
   Future<void> _runLivelyOcr(
     OcrPipelineContext context,
-    File ocrImageFile,
+    Uint8List ocrImageBytes,
     OcrPageResult pageResult,
   ) async {
     final outcome = await LivelyOcrRoute(engine: engine)
-        .run(imageFile: ocrImageFile, pageResult: pageResult);
+        .run(imageBytes: ocrImageBytes, pageResult: pageResult);
     context.regionOcrResult = outcome.regionOcr;
     context.extractionResult = outcome.extraction;
   }
@@ -349,10 +379,10 @@ class OcrPipeline {
   // -----------------------------------------------------------------------
 
   Future<void> _runFieldOcr(OcrPipelineContext context) async {
-    final ocrImageFile = context.preprocessedImageFile ?? context.imageFile;
+    final ocrImageBytes = context.preprocessedImageBytes ?? context.imageBytes;
 
-    // フルページ OCR
-    final pageResult = await engine.recognize(ocrImageFile);
+    // フルページ OCR（Uint8List を直接渡すためファイル読み出しは不要）
+    final pageResult = await engine.recognize(ocrImageBytes);
     context.pageResult = pageResult;
 
     // WHY: 領域クロップ・抽出には正規化座標変換用の画像寸法が必須。寸法を設定
@@ -385,7 +415,7 @@ class OcrPipeline {
     // 行ラベルの実測位置から P 単位で切る。以降のアンカー検出・領域 OCR・
     // 窓抽出は Lively の列幾何に合わないため、専用経路に渡して戻る。
     if (layoutKind == LayoutKind.livelyV1) {
-      await _runLivelyOcr(context, ocrImageFile, pageResult);
+      await _runLivelyOcr(context, ocrImageBytes, pageResult);
       return;
     }
 

@@ -5,24 +5,21 @@
 /// 2 スクリプトの recognizer を内部で扱える設計とする。
 library;
 
-import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui'
     as ui
     show
         Canvas,
         Image,
         ImageByteFormat,
-        ImageDescriptor,
-        ImmutableBuffer,
         Paint,
         PictureRecorder,
-        PixelFormat,
         Rect,
+        Size,
         instantiateImageCodec;
 
-// WHY: kDebugMode/debugPrint（フェーズ2-G の 3 区間コスト測定）と
-// Uint8List（二値化前後のピクセルバッファ）のため。Uint8List は
-// foundation 経由で再輸出される。
+// WHY: kDebugMode/debugPrint（フェーズ2-G の 3 区間コスト測定）のため。
+// Uint8List は foundation 経由で再輸出される。
 import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 
@@ -54,26 +51,24 @@ class MlKitOcrEngine implements OcrEngine {
   /// フィールド別OCR戦略（spec.md §5.2）では、数字フィールドに Latin、
   /// 曲名に日本語を使い分けるため、パイプライン側（ST-4）から
   /// スクリプトを指定して呼び出されることを想定している。
+  ///
+  /// [encodedImageBytes] は PNG/JPEG エンコード済み画像バイト列。
   Future<OcrPageResult> recognizeWithScript(
-    File imageFile,
+    Uint8List encodedImageBytes,
     MlKitScript script,
   ) async {
     if (_disposed) {
       throw StateError('MlKitOcrEngine has already been disposed.');
     }
-    if (!imageFile.existsSync()) {
-      throw OcrEngineException('Image file not found: ${imageFile.path}');
-    }
 
     final recognizer = _recognizerFor(script);
     try {
-      final dims = await _decodeImageSize(imageFile);
-      final inputImage = InputImage.fromFilePath(imageFile.path);
+      final inputImage = await _buildInputImageFromBytes(encodedImageBytes);
       final recognized = await recognizer.processImage(inputImage);
       return _toPageResult(
         recognized,
-        imageWidth: dims.$1,
-        imageHeight: dims.$2,
+        imageWidth: inputImage.metadata.size.width.toInt(),
+        imageHeight: inputImage.metadata.size.height.toInt(),
       );
     } on Exception catch (e) {
       throw OcrEngineException(
@@ -84,13 +79,13 @@ class MlKitOcrEngine implements OcrEngine {
   }
 
   @override
-  Future<OcrPageResult> recognize(File imageFile) {
-    return recognizeWithScript(imageFile, defaultScript);
+  Future<OcrPageResult> recognize(Uint8List encodedImageBytes) {
+    return recognizeWithScript(encodedImageBytes, defaultScript);
   }
 
   @override
   Future<OcrPageResult> recognizeRegion(
-    File imageFile,
+    Uint8List encodedImageBytes,
     ui.Rect region, {
     required OcrScript script,
     double pixelScale = 1.0,
@@ -99,15 +94,17 @@ class MlKitOcrEngine implements OcrEngine {
     if (_disposed) {
       throw StateError('MlKitOcrEngine has already been disposed.');
     }
-    if (!imageFile.existsSync()) {
-      throw OcrEngineException('Image file not found: ${imageFile.path}');
+    if (encodedImageBytes.isEmpty) {
+      throw OcrEngineException('Image bytes are empty');
     }
-    final cropped = await _crop(imageFile, region, pixelScale);
-    final tempDir = await Directory.systemTemp.createTemp('scoreyomipm_ocr');
+
+    final cropped = await _cropFromBytes(encodedImageBytes, region, pixelScale);
     try {
-      final tempFile = await _writeTempPng(cropped, tempDir, imageFile);
       final firstStopwatch = Stopwatch()..start();
-      final first = await recognizeWithScript(tempFile, _toMlKitScript(script));
+      final first = await recognizeWithScript(
+        cropped,
+        _toMlKitScript(script),
+      );
       firstStopwatch.stop();
       // WHY 発火条件: 二値化再試行は「0 要素」のときに限る（設計確認書
       // 18b2111 §2・リード承認）。常時前置きは成功経路のコストを増やす
@@ -118,35 +115,23 @@ class MlKitOcrEngine implements OcrEngine {
       }
       // WHY: 縮退（単色等）で再試行不能な場合は 1 次結果をそのまま返す
       // （再試行は 1 次より悪くしない。結果のマージはしない＝置換のみ）。
-      final retried = await _retryWithContrast(
+      final retried = await _retryWithContrastBytes(
         cropped,
-        tempDir,
-        imageFile,
         script,
         first,
         firstStopwatch.elapsed,
       );
       return retried ?? first;
     } finally {
-      // WHY: クロップ用一時ディレクトリは認識完了の成否にかかわらず即座に
-      // 削除する（一時領域への蓄積を防ぐ。認識エラー時も原因調査には
-      // 例外メッセージで十分）。Windows ではウイルススキャナ等で一時的に
-      // ロックされ削除に失敗し得るため、失敗は握り潰す（結果に影響しない）。
-      try {
-        tempDir.deleteSync(recursive: true);
-      } on FileSystemException {
-        // 削除失敗は認識結果に影響しないため無視する。
-      }
       cropped.dispose();
     }
   }
 
   /// 0 要素時の二値化前処理付き再 OCR（フェーズ2-G・18b2111 §3）。
   ///
-  /// [cropped] の生 RGBA を大津二値化した新しい画像を作り直し、同じ一時
-  /// ディレクトリに PNG を書き出して 2 回目の認識を実行する。
-  /// 縮退（単色等）で [ContrastPreprocess.binarize] が null を返した場合は
-  /// 再試行せず null を返し、呼び出し側が 1 次結果を返す。
+  /// [croppedBytes]（PNG エンコード済み）を大津二値化して 2 回目の認識を
+  /// 実行する。縮退（単色等）で [ContrastPreprocess.binarize] が null を
+  /// 返した場合は再試行せず null を返し、呼び出し側が 1 次結果を返す。
   ///
   /// WHY: かつてこの直後にあった 3/4 次チェーン（4:3 パッド → 同パッド
   /// Japanese → 同パッド Latin・59670d7 設計 / ceefd5d 実装）は r8 計測
@@ -155,43 +140,38 @@ class MlKitOcrEngine implements OcrEngine {
   /// （01a2036e）により剥離した。binarize 第 2 段は r7 検収裁定（着地維持・
   /// 結果ゼロ効果）どおり維持する。再開時は 59670d7 + 1891a04 + ceefd5d
   /// の履歴で復元可能。
-  Future<OcrPageResult?> _retryWithContrast(
-    ui.Image cropped,
-    Directory tempDir,
-    File sourceFile,
+  Future<OcrPageResult?> _retryWithContrastBytes(
+    Uint8List croppedBytes,
     OcrScript script,
     OcrPageResult firstResult,
     Duration firstDuration,
   ) async {
-    // WHY rawRgba: 二値化の入力は生 RGBA（1 ピクセル 4 バイト）。エンコード
-    // 済み形式（PNG 等）はデコードし直しが要るため使わない。cropped 自体は
-    // 呼び出し側 finally が dispose するので、ここでは読み取りのみ。
-    final rawBytes = await cropped.toByteData(
-      format: ui.ImageByteFormat.rawRgba,
-    );
-    if (rawBytes == null) {
-      return null;
-    }
-    final preprocessStopwatch = Stopwatch()..start();
-    final binarized = ContrastPreprocess.binarize(
-      rawBytes.buffer.asUint8List(),
-      cropped.width,
-      cropped.height,
-    );
-    preprocessStopwatch.stop();
-    if (binarized == null) {
-      return null;
-    }
-    final retryImage = await _imageFromRgba(
-      binarized,
-      cropped.width,
-      cropped.height,
-    );
+    // WHY rawRgba: 二値化の入力は生 RGBA（1 ピクセル 4 バイト）。
+    final source = await _decodeImageBytes(croppedBytes);
     try {
-      final tempFile = await _writeTempPng(retryImage, tempDir, sourceFile);
+      final rawBytes = await source.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (rawBytes == null) {
+        return null;
+      }
+      final rgba = rawBytes.buffer.asUint8List();
+      final preprocessStopwatch = Stopwatch()..start();
+      final binarized = ContrastPreprocess.binarize(
+        rgba,
+        source.width,
+        source.height,
+      );
+      preprocessStopwatch.stop();
+      if (binarized == null) {
+        return null;
+      }
+      // WHY RGBA→BGRA 変換は 1 回だけ（ML Kit InputImage.fromBytes は
+      // bgra8888 を想定）。toByteData(rawRgba) で得た RGBA を BGRA に並べ替える。
+      final bgra = _rgbaToBgra(binarized, source.width, source.height);
       final retryStopwatch = Stopwatch()..start();
       final second = await recognizeWithScript(
-        tempFile,
+        bgra,
         _toMlKitScript(script),
       );
       retryStopwatch.stop();
@@ -207,54 +187,38 @@ class MlKitOcrEngine implements OcrEngine {
       }
       return second;
     } finally {
-      retryImage.dispose();
+      source.dispose();
     }
   }
 
-  /// 生 RGBA バイト列から [ui.Image] を構築する。
+  /// 生 RGBA バイト列を BGRA に並べ替える（1 ピクセル 4 バイト）。
   ///
-  /// WHY: 二値化済みピクセルは生バイト（エンコード形式でない）のため、
-  /// [ImageDescriptor.raw]（rgba8888）でラスタとして構築する。再エンコード
-  /// せずに認識へ渡す（18b2111 §1 の fromBytes 不採用理由に基づく
-  /// PNG ファイル経路は [_writeTempPng] が担うため、ここでは生ラスタのみ）。
-  /// 全ピクセル alpha=255（[ContrastPreprocess] の契約）のため premultiply
-  /// の多義性は実質無関係。
-  Future<ui.Image> _imageFromRgba(Uint8List rgba, int width, int height) async {
-    final buffer = await ui.ImmutableBuffer.fromUint8List(rgba);
-    final descriptor = ui.ImageDescriptor.raw(
-      buffer,
-      width: width,
-      height: height,
-      pixelFormat: ui.PixelFormat.rgba8888,
-    );
-    final codec = await descriptor.instantiateCodec();
-    try {
-      final frame = await codec.getNextFrame();
-      // WHY: FrameInfo.image の所有権は呼び出し側へ移る（_decodeImage と
-      // 同一の契約）。解放は _retryWithContrast の finally で行う。
-      return frame.image;
-    } finally {
-      codec.dispose();
-      descriptor.dispose();
-      buffer.dispose();
+  /// WHY: ML Kit の [InputImage.fromBytes] は [InputImageFormat.bgra8888] を
+  /// 想定するため、[ui.Image.toByteData(rawRgba)] で得た RGBA 順を BGRA に
+  /// 変換する。変換は 1 回だけ実施する（パフォーマンスのため）。
+  static Uint8List _rgbaToBgra(Uint8List rgba, int width, int height) {
+    final bgra = Uint8List(rgba.length);
+    for (var i = 0; i < rgba.length; i += 4) {
+      bgra[i] = rgba[i + 2];     // B ← R の位置 (BGRA の 0 バイト目 = R)
+      bgra[i + 1] = rgba[i + 1]; // G
+      bgra[i + 2] = rgba[i];     // R ← B の位置 (BGRA の 2 バイト目 = B)
+      bgra[i + 3] = rgba[i + 3]; // A
     }
+    return bgra;
   }
 
-  /// [imageFile] をデコードし、[region] を [pixelScale] 倍に拡大して
-  /// クロップした [ui.Image] を返す。
+  /// [encodedImageBytes] をデコードし、[region] を [pixelScale] 倍に拡大して
+  /// クロップした PNG エンコード済みバイト列を返す。
   ///
   /// WHY 拡大: 小さい白文字（判定数値）は ML Kit のテキスト検出の下限を
   /// 下回り、等倍クロップでは 1 要素も検出されないことがある（Wave 2
   /// 初回計測の知見）。拡大して文字の絶対高さを稼ぐ。
   ///
-  /// WHY: ML Kit への入力は PNG ファイル経由とする。toByteData が返すのは
-  /// エンコード済み PNG で、InputImage.fromBytes が要求するのは生 RGBA/NV21
-  /// であり形式が合わない（変換コードの新規実装は回転・バイト整列の
-  /// 落とし穴がある）。一時 PNG ファイル経由なら recognizeWithScript の
-  /// 既存経路（存在確認・例外ラップ・confidence 変換）をそのまま再利用
-  /// できる（KISS・新依存なし）。
-  Future<ui.Image> _crop(
-    File imageFile,
+  /// WHY: ML Kit への入力は [InputImage.fromBytes]（raw バイト列 + メタデータ）
+  /// 経由とする。クロップ後は toByteData(rawRgba) で生 RGBA を取得し、
+  /// BGRA に変換して fromBytes へ渡す（一時ファイルを使わない）。
+  Future<Uint8List> _cropFromBytes(
+    Uint8List encodedImageBytes,
     ui.Rect region,
     double pixelScale,
   ) async {
@@ -268,7 +232,7 @@ class MlKitOcrEngine implements OcrEngine {
         'must be a non-empty rectangle with positive size',
       );
     }
-    final source = await _decodeImage(imageFile);
+    final source = await _decodeImageBytes(encodedImageBytes);
     try {
       // WHY: ラベル bbox から算出した領域はマージン加算等で画像境界を
       // 数 px はみ出すことがある。余白を殺すよりはみ出し分を切り捨てる
@@ -302,43 +266,35 @@ class MlKitOcrEngine implements OcrEngine {
         (srcRect.height * pixelScale).round(),
       );
       picture.dispose();
-      return cropped;
+      // WHY: toByteData(rawRgba) → BGRA 変換を 1 回だけ行い、InputImage.fromBytes
+      // へ渡すためのバイト列を返す。
+      final rawBytes = await cropped.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (rawBytes == null) {
+        throw OcrEngineException('Failed to encode cropped image to bytes.');
+      }
+      final rgba = rawBytes.buffer.asUint8List();
+      final bgra = _rgbaToBgra(rgba, cropped.width, cropped.height);
+      cropped.dispose();
+      return bgra;
     } finally {
       source.dispose();
     }
   }
 
-  /// [image] を PNG エンコードして [tempDir] 下の一時ファイルへ書き出す。
-  ///
-  /// ファイル名に元画像名を含める（認識ログでの追跡性のため）。
-  Future<File> _writeTempPng(
-    ui.Image image,
-    Directory tempDir,
-    File sourceFile,
-  ) async {
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    if (byteData == null) {
-      throw OcrEngineException('Failed to encode cropped image to PNG.');
-    }
-    final tempFile = File(
-      '${tempDir.path}/${sourceFile.uri.pathSegments.last}.png',
-    );
-    await tempFile.writeAsBytes(byteData.buffer.asUint8List());
-    return tempFile;
-  }
-
-  /// [imageFile] をフルデコードして [ui.Image] を返す。
+  /// [encodedImageBytes] をフルデコードして [ui.Image] を返す。
   ///
   /// WHY: クロップの描画にはピクセルデータが必須のため
   /// [ui.ImageDescriptor] のヘッダ読み出しでは足りない（寸法取得と異なる）。
-  Future<ui.Image> _decodeImage(File imageFile) async {
-    final codec = await ui.instantiateImageCodec(await imageFile.readAsBytes());
+  Future<ui.Image> _decodeImageBytes(Uint8List encodedImageBytes) async {
+    final codec = await ui.instantiateImageCodec(encodedImageBytes);
     try {
       final frame = await codec.getNextFrame();
       final image = frame.image;
       // WHY: FrameInfo.image の所有権は呼び出し側へ移る（Codec を dispose
       // しても Image の寿命には影響しないため、ここでは image を返し、
-      // 解放は _crop の finally に任せる）。
+      // 解放は呼び出し側の finally に任せる）。
       return image;
     } finally {
       codec.dispose();
@@ -448,22 +404,29 @@ class MlKitOcrEngine implements OcrEngine {
     );
   }
 
-  /// 画像ファイルからピクセルデコードなしで寸法のみを読み出す。
+  /// [encodedImageBytes]（PNG/JPEG エンコード済み）から [InputImage] を構築する。
   ///
-  /// WHY: [InputImage.fromFilePath] は画像寸法を公開しないため、正規化座標
-  /// 変換（FieldExtractor）に必要な寸法を別途取得する。案としていた
-  /// [ui.instantiateImageCodec] によるフルデコードではなく、エンコード画像の
-  /// ヘッダのみを読む [ui.ImageDescriptor.encoded] を使い、寸法取得のための
-  /// ピクセル decode コストを回避する（フレームは使わないため）。
-  static Future<(int, int)> _decodeImageSize(File imageFile) async {
-    final bytes = await imageFile.readAsBytes();
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    final descriptor = await ui.ImageDescriptor.encoded(buffer);
+  /// WHY: Web（dart:html）では [InputImage.fromFilePath]（dart:io の File に
+  /// 依存）が使えないため、デコード済みバイト列 + [InputImageMetadata] を
+  /// 与える [InputImage.fromBytes] を使う。RGBA→BGRA 変換は 1 回だけ行う。
+  Future<InputImage> _buildInputImageFromBytes(Uint8List encodedImageBytes) async {
+    final image = await _decodeImageBytes(encodedImageBytes);
     try {
-      return (descriptor.width, descriptor.height);
+      final rawBytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+      if (rawBytes == null) {
+        throw OcrEngineException('Failed to decode image bytes.');
+      }
+      final rgba = rawBytes.buffer.asUint8List();
+      final bgra = _rgbaToBgra(rgba, image.width, image.height);
+      final metadata = InputImageMetadata(
+        size: Size(image.width.toDouble(), image.height.toDouble()),
+        rotation: InputImageRotation.rotation0deg,
+        format: InputImageFormat.bgra8888,
+        bytesPerRow: image.width * 4,
+      );
+      return InputImage.fromBytes(bytes: bgra, metadata: metadata);
     } finally {
-      descriptor.dispose();
-      buffer.dispose();
+      image.dispose();
     }
   }
 }
