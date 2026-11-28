@@ -135,7 +135,17 @@ void main() {
     await tester.pumpWidget(homeWidget(FakePlayRecordRepository()));
     await tester.pumpAndSettle();
 
-    expect(find.text('スコアヨミPM'), findsOneWidget);
+    // WHY(AppBar に限定するか): 2026-11-28 の HOME-FOOTER（01a22223）でアプリ名が
+    // ホーム最下部にも出る。find.text は画面全体を見るため、この検証の意図
+    // （AppBar のタイトルがこの名前であること）に対して過剰一致になる。範囲を絞り、
+    // 期待する個数は変えない（厳格化であって緩和ではない）。
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text('スコアヨミPM'),
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('（PoC）'), findsNothing);
   });
 

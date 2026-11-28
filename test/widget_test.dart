@@ -94,7 +94,17 @@ void main() {
 
     // v4 案1（docs/v4_home実用化_design_2026-11-23.md §2.1）: （PoC）表記を
     // 除去し、ユーザー決定のアプリ名「スコアヨミPM」に統一する（2026-11-24）。
-    expect(find.text('スコアヨミPM'), findsOneWidget);
+    // WHY(AppBar に限定するか): 2026-11-28 の HOME-FOOTER（01a22223）でアプリ名が
+    // ホーム最下部にも出る。find.text は画面全体を見るため、この検証の意図
+    // （AppBar のタイトルがこの名前であること）に対して過剰一致になる。範囲を絞り、
+    // 期待する個数は変えない（厳格化であって緩和ではない）。
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text('スコアヨミPM'),
+      ),
+      findsOneWidget,
+    );
     // v3（01a20785-a302）: 入口ボタンは「画像を取り込む」（種別選択シートを開く）
     // に変わった（WHY: 契約更新・アイコンは photo_library_outlined のまま）。
     expect(find.text('画像を取り込む'), findsOneWidget);

@@ -67,6 +67,10 @@ dependencies:
   # web は Flutter の推移的依存として解決済み（lockfile の区分が変わるだけ）。
   web: ^1.1.2
   idb_shim: ^2.11.3
+  # ホーム最下部の GitHub リンクをブラウザで開く（タスク 01a22223）。
+  # url_launcher_platform_interface / _web / _linux / _windows は既に推移的依存で
+  # 入っており、本体だけが未導入だった。
+  url_launcher: ^6.3.0
 
 dev_dependencies:
   flutter_test:

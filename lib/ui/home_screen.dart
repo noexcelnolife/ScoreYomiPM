@@ -24,6 +24,7 @@ import '../ocr/song_repository.dart';
 import '../ocr/song_title_matcher.dart';
 import '../platform/platform_capabilities.dart';
 import '../songdb/song_database_service.dart';
+import 'app_footer.dart';
 import 'backup_screen.dart';
 import 'capture_screen.dart';
 import 'file_export_gateway.dart';
@@ -872,6 +873,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 // 最下位に置いていたが、管理系の操作どうしを並べる指示が優先。
                 _buildBackupSection(),
                 _buildErrorSection(theme),
+                // WHY(最後の child): アプリ名・バージョン・リポジトリ URL は
+                // ホームの一番下に置く（ユーザー要求 2026-11-28）。他の節が
+                // 増えても最下部に残るよう、常に children の末尾に置く。
+                const AppFooter(),
               ],
             ),
           ),

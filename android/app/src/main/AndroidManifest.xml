@@ -73,5 +73,14 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- WHY: ホーム最下部の GitHub リンクをブラウザで開くため（タスク 01a22223）。
+             Android 11 以降の Package Visibility では、宣言の無いスキームを
+             問い合わせる Intent は解決できない。launchUrl を直に呼ぶだけなら
+             動くが、将来 canLaunchUrl を使うと常に false になる（canLaunchUrl は
+             この queries を見て解決可否を返すため）。今のうちに宣言しておく。 -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
     </queries>
 </manifest>
