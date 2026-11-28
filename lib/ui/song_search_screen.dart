@@ -76,6 +76,14 @@ class _SongSearchScreenState extends State<SongSearchScreen> {
   List<SongEntry> _results = const <SongEntry>[];
   bool _isSearching = false;
 
+  /// 結果内で正規化キーが重複している曲名（同名異曲）の集合。
+  ///
+  /// WHY(結果から数えるか・01a22277): 同名異曲は version と levels が異なる
+  /// 別々の譜面で、曲名だけでは見分けられない。version を添えて区別できるように
+  /// するが、常時出すと 2,100 行すべての見た目が変わる。結果の中だけで重複して
+  /// いる曲名に限って添える（全 14 群で version が異なるため、これで必ず分かる）。
+  Set<String> _duplicatedKeys = const <String>{};
+
   /// 応答の世代。古い応答を破棄するために毎回インクリメントする。
   int _generation = 0;
 
@@ -119,6 +127,7 @@ class _SongSearchScreenState extends State<SongSearchScreen> {
     setState(() {
       _query = '';
       _results = const <SongEntry>[];
+      _duplicatedKeys = const <String>{};
       _isSearching = false;
     });
   }
@@ -141,8 +150,21 @@ class _SongSearchScreenState extends State<SongSearchScreen> {
     }
     setState(() {
       _results = results;
+      _duplicatedKeys = _collectDuplicatedKeys(results);
       _isSearching = false;
     });
+  }
+
+  /// 結果の中で 2 回以上現れる正規化キーを集める。
+  static Set<String> _collectDuplicatedKeys(List<SongEntry> results) {
+    final Set<String> seen = <String>{};
+    final Set<String> duplicated = <String>{};
+    for (final SongEntry song in results) {
+      if (!seen.add(song.normalizedKey)) {
+        duplicated.add(song.normalizedKey);
+      }
+    }
+    return duplicated;
   }
 
   @override
@@ -220,11 +242,15 @@ class _SongSearchScreenState extends State<SongSearchScreen> {
   }
 
   Widget _buildTile(BuildContext context, SongEntry song) {
-    final String? genreArtist = _describeGenreArtist(song);
+    // 同名異曲のときだけ version を副題に添える（裁定 3・変更は最小）。
+    final String? version =
+        _duplicatedKeys.contains(song.normalizedKey) ? song.version : null;
+    final String? leadLine = _describeLeadLine(song, version: version);
     final String? levels = formatLevels(song.levels);
-    final bool hasSubtitle = genreArtist != null || levels != null;
-    final bool selected =
-        widget.initialSong?.normalizedKey == song.normalizedKey;
+    final bool hasSubtitle = leadLine != null || levels != null;
+    // WHY(id で比較するか・01a22277): normalizedKey で比べると同名異曲の 2 行が
+    // 同時にハイライトされる。リンク済みなのは 1 曲だけなので id で見る。
+    final bool selected = widget.initialSong?.id == song.id;
     return ListTile(
       // 副題は最大 2 行。副題が無いときに isThreeLine を立てると assertion になる。
       isThreeLine: hasSubtitle,
@@ -234,7 +260,7 @@ class _SongSearchScreenState extends State<SongSearchScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                if (genreArtist != null) Text(genreArtist),
+                if (leadLine != null) Text(leadLine),
                 if (levels != null) Text(levels),
               ],
             )
@@ -262,13 +288,19 @@ class _SongSearchScreenState extends State<SongSearchScreen> {
     );
   }
 
-  /// 副題 1 行目（ジャンル・アーティストのうち存在するものだけを「・」で連結）。
+  /// 副題 1 行目（version・ジャンル・アーティストのうち存在するものだけを「・」で連結）。
   ///
   /// レベルは 2 行目に [formatLevels] で 4 難易度すべてを出す（ユーザー指示
   /// 2026-11-25「EASY/NORMAL/HYPER/EX の 4 つを表示」）。1 行に詰めると
   /// 曲名・ジャンル・アーティストと合わせて折り返しが崩れるため行を分ける。
-  static String? _describeGenreArtist(SongEntry song) {
+  ///
+  /// [version] は同名異曲のときだけ非 null で渡す（01a22277）。先頭に置き、
+  /// 同名の 2 行を並べたときに最初に目に入る位置で区別できるようにする。
+  static String? _describeLeadLine(SongEntry song, {String? version}) {
     final List<String> parts = <String>[];
+    if (version != null && version.isNotEmpty) {
+      parts.add(version);
+    }
     final String? genre = song.genre;
     if (genre != null && genre.isNotEmpty) {
       parts.add(genre);

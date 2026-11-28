@@ -87,12 +87,13 @@ class LiveSongTitleSearch {
       return const <SongEntry>[];
     }
     final List<_WideHit> hits = <_WideHit>[];
-    final Set<String> seen = <String>{};
+    // WHY(正規化キーで畳まないか・01a22277): 以前はここで `seen` に入れて
+    // 1 行に畳んでいた。コメントの前提「マージ辞書は正規化キーで一意」は
+    // SONGDB-FIX（a749649）で崩れており、いまは同一ソース内の重複行も保持する。
+    // 畳むと同名異曲（例: 男々道 EX47@pop'nmusic9 と EX45@popnpeace）の片方が
+    // 検索結果から消え、レベル判定も誤る。行は version と levels が異なる
+    // 別々の譜面なので、全件返す。
     for (final SongEntry song in repository.allSongs) {
-      // マージ辞書は正規化キーで一意だが、ソース側の重複に備えて明示的に畳む。
-      if (!seen.add(song.normalizedKey)) {
-        continue;
-      }
       final int distance = levenshteinDistance(q, song.normalizedKey);
       hits.add(
         _WideHit(
@@ -256,7 +257,11 @@ class _WideHit {
   final int distance;
   final SongEntry song;
 
-  /// 段階 → 被覆率（降順）→ 距離 → 正規化キーの昇順。同点でも順序が決まるようにする。
+  /// 段階 → 被覆率（降順）→ 距離 → 正規化キー → id の昇順。同点でも順序が決まるようにする。
+  ///
+  /// WHY(id を最後に足すか・01a22277): 同名異曲は正規化キーまで一致するため、
+  /// そこまででは比較が 0 になり、並びが入力順（辞書の格納順）に依存する。
+  /// 同じ入力でも並びが変わりうるので、id で最後の決め手を与える。
   static int compare(_WideHit a, _WideHit b) {
     if (a.tier != b.tier) {
       return a.tier.compareTo(b.tier);
@@ -268,6 +273,10 @@ class _WideHit {
     if (a.distance != b.distance) {
       return a.distance.compareTo(b.distance);
     }
-    return a.song.normalizedKey.compareTo(b.song.normalizedKey);
+    final int byKey = a.song.normalizedKey.compareTo(b.song.normalizedKey);
+    if (byKey != 0) {
+      return byKey;
+    }
+    return a.song.id.compareTo(b.song.id);
   }
 }

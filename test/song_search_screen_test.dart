@@ -20,6 +20,7 @@ SongEntry _entry(
   String title, {
   String? genre,
   String? artist,
+  String? version,
   Map<String, int> levels = const <String, int>{},
 }) {
   return SongEntry(
@@ -28,6 +29,7 @@ SongEntry _entry(
     normalizedKey: normalizeSongTitle(title),
     genre: genre,
     artist: artist,
+    version: version,
     levels: levels,
   );
 }
@@ -286,6 +288,122 @@ void main() {
 
     expect(find.text('新しい曲'), findsOneWidget);
     expect(find.text('古い曲'), findsNothing);
+  });
+
+  // ---- 同名異曲（DUP-2・01a22277）--------------------------------------
+  //
+  // 曲名検索は正規化キーでの畳み込みを撤去したため、同名異曲は 2 行出る。
+  // 曲名だけでは見分けられないので、結果内で同名が複数あるときだけ
+  // 副題の先頭に version を添える（常時出すと 2,100 行の見た目が変わる）。
+
+  testWidgets('同名異曲は 2 行出て、副題の version で見分けられる', (
+    WidgetTester tester,
+  ) async {
+    final List<SongEntry> results = <SongEntry>[
+      _entry(
+        'popn-9',
+        '男々道',
+        version: "pop'nmusic9",
+        levels: const <String, int>{'EX': 47},
+      ),
+      _entry(
+        'popn-peace',
+        '男々道',
+        version: 'popnpeace',
+        levels: const <String, int>{'EX': 45},
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(home: SongSearchScreen(search: _fixedSearch(results))),
+    );
+
+    await tester.enterText(find.byKey(_fieldKey), '男々道');
+    await tester.pumpAndSettle();
+
+    // WHY(ListTile 配下に限るか): 入力欄（TextField）にも同じ文字列が入るため、
+    // 画面全体の find.text では 3 件当たる。行そのものを見る。
+    final Finder rows = find.descendant(
+      of: find.byType(ListTile),
+      matching: find.text('男々道'),
+    );
+    expect(rows, findsNWidgets(2));
+    expect(find.text("pop'nmusic9"), findsOneWidget);
+    expect(find.text('popnpeace'), findsOneWidget);
+    // レベルも行ごとに違う（畳むと片方のレベルが見えなくなる）。
+    expect(find.text('Lv.EX 47'), findsOneWidget);
+    expect(find.text('Lv.EX 45'), findsOneWidget);
+  });
+
+  testWidgets('同名が 1 件だけのときは version を出さない（従来の見た目）', (
+    WidgetTester tester,
+  ) async {
+    final List<SongEntry> results = <SongEntry>[
+      _entry(
+        'a',
+        'テスト曲あ',
+        genre: 'ポップス',
+        artist: 'アーティストA',
+        version: "pop'nmusic9",
+        levels: const <String, int>{'EX': 42},
+      ),
+      _entry(
+        'i',
+        'テスト曲い',
+        genre: 'ロック',
+        artist: 'アーティストB',
+        version: 'popnpeace',
+        levels: const <String, int>{'EX': 41},
+      ),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(home: SongSearchScreen(search: _fixedSearch(results))),
+    );
+
+    await tester.enterText(find.byKey(_fieldKey), 'テスト');
+    await tester.pumpAndSettle();
+
+    expect(find.text('ポップス・アーティストA'), findsOneWidget);
+    expect(find.text('ロック・アーティストB'), findsOneWidget);
+    expect(find.textContaining("pop'nmusic9"), findsNothing);
+    expect(find.textContaining('popnpeace'), findsNothing);
+  });
+
+  testWidgets('同名異曲のハイライトは 1 行だけ（id で比較する）', (
+    WidgetTester tester,
+  ) async {
+    // WHY(この検証が要るか): normalizedKey で比べていた頃は、同名異曲の 2 行が
+    // 同時にハイライトされた。リンク済みなのは 1 曲なので、片方だけであること。
+    final SongEntry linked = _entry(
+      'popn-9',
+      '男々道',
+      version: "pop'nmusic9",
+      levels: const <String, int>{'EX': 47},
+    );
+    final List<SongEntry> results = <SongEntry>[
+      linked,
+      _entry('popn-peace', '男々道', version: 'popnpeace'),
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SongSearchScreen(
+          search: _fixedSearch(results),
+          initialSong: linked,
+        ),
+      ),
+    );
+
+    await tester.enterText(find.byKey(_fieldKey), '男々道');
+    await tester.pumpAndSettle();
+
+    // 入力欄にも同じ文字列が入るので、行だけを数える（上のテストと同じ理由）。
+    expect(
+      find.descendant(
+        of: find.byType(ListTile),
+        matching: find.text('男々道'),
+      ),
+      findsNWidgets(2),
+    );
+    expect(find.byIcon(Icons.check), findsOneWidget);
   });
 
   group('formatLevels', () {

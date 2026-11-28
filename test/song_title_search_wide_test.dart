@@ -89,6 +89,18 @@ List<String> _keys(List<SongEntry> entries) {
   return entries.map((SongEntry e) => e.normalizedKey).toList();
 }
 
+/// 同名異曲（同じ曲名で version と levels が違う別譜面）の行を作る。
+SongEntry _chart(String id, String title, String version, int level) {
+  return SongEntry(
+    id: id,
+    title: title,
+    normalizedKey: normalizeSongTitle(title),
+    version: version,
+    levels: <String, int>{'EX': level},
+    notesCounts: const <String, int>{'EX': 1000},
+  );
+}
+
 void main() {
   test('完全一致した曲が先頭に来る', () async {
     final LiveSongTitleSearch search = LiveSongTitleSearch(
@@ -272,5 +284,68 @@ void main() {
     final List<SongEntry> results = await search.searchWide('テスト曲');
 
     expect(results, isEmpty);
+  });
+
+  // ---- 同名異曲（DUP-2・01a22277）--------------------------------------
+  //
+  // 曲名が同じで version・levels が違う行は別の譜面。正規化キーで畳むと
+  // 片方が検索結果から消え、レベル判定も誤る。畳まずに全件返すことを固定する。
+  // 併せて、同名異曲は正規化キーまで一致するため、並びの最後の決め手に id が
+  // 要る（無いと辞書の格納順で並びが変わる）。
+
+  test('同名異曲を畳まず、2 行とも返す', () async {
+    final LiveSongTitleSearch search = LiveSongTitleSearch(
+      mainSongRepository: _FakeSongRepository(<SongEntry>[
+        _chart('chart-a', 'テスト重複曲あ', "pop'nmusic9", 47),
+        _chart('chart-b', 'テスト重複曲あ', 'popnpeace', 45),
+      ]),
+    );
+
+    final List<SongEntry> results = await search.searchWide('テスト重複曲あ');
+    final String key = normalizeSongTitle('テスト重複曲あ');
+    final List<SongEntry> same = results
+        .where((SongEntry entry) => entry.normalizedKey == key)
+        .toList();
+
+    expect(same, hasLength(2));
+    expect(same.map((SongEntry entry) => entry.id).toList(), <String>[
+      'chart-a',
+      'chart-b',
+    ]);
+    expect(same.map((SongEntry entry) => entry.version).toList(), <String>[
+      "pop'nmusic9",
+      'popnpeace',
+    ]);
+    expect(same.map((SongEntry entry) => entry.levels['EX']).toList(), <int>[
+      47,
+      45,
+    ]);
+  });
+
+  test('同名異曲の並びは id 込みで決定的（格納順に依存しない）', () async {
+    final SongEntry chartA = _chart('chart-a', 'テスト重複曲い', "pop'nmusic9", 47);
+    final SongEntry chartB = _chart('chart-b', 'テスト重複曲い', 'popnpeace', 45);
+    final String key = normalizeSongTitle('テスト重複曲い');
+
+    Future<List<String>> idsInOrder(List<SongEntry> order) async {
+      final LiveSongTitleSearch search = LiveSongTitleSearch(
+        mainSongRepository: _FakeSongRepository(order),
+      );
+      final List<SongEntry> results = await search.searchWide('テスト重複曲い');
+      return results
+          .where((SongEntry entry) => entry.normalizedKey == key)
+          .map((SongEntry entry) => entry.id)
+          .toList();
+    }
+
+    final List<String> forward = await idsInOrder(<SongEntry>[chartA, chartB]);
+    final List<String> repeated = await idsInOrder(<SongEntry>[chartA, chartB]);
+    final List<String> reversed = await idsInOrder(<SongEntry>[chartB, chartA]);
+
+    expect(forward, <String>['chart-a', 'chart-b']);
+    expect(repeated, forward);
+    // WHY(逆順でも同じか): id が無いと正規化キーまで同点で、格納順のまま
+    // 並ぶ。辞書の読み込み順が変わると表示順も変わることを検出する。
+    expect(reversed, forward);
   });
 }
