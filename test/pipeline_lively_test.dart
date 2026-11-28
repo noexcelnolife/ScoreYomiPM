@@ -4,6 +4,7 @@
 // テストの目的（ヒントで livelyV1 に入り、領域 OCR を通らずに専用経路へ
 // 渡ること）に対して過剰。分類値だけ実寸法から決まれば十分。
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -17,14 +18,14 @@ import 'package:scoreyomipm/ocr/pipeline.dart';
 ///
 /// ラベルを渡された画像サイズに対する比で置くので、パネルへのワープ後でも
 /// 基準点が必ず作れる（= 経路が最後まで進む）。
-class _LabelFakeEngine implements OcrEngine {
+class _LabelFakeEngine extends OcrEngine {
   int recognizeCalls = 0;
   int regionCalls = 0;
 
   @override
-  Future<OcrPageResult> recognize(File imageFile) async {
+  Future<OcrPageResult> recognize(Uint8List encodedImageBytes) async {
     recognizeCalls++;
-    final image = img.decodeImage(await imageFile.readAsBytes());
+    final image = img.decodeImage(encodedImageBytes);
     final width = (image?.width ?? 800).toDouble();
     final height = (image?.height ?? 600).toDouble();
     final left = width * 0.10;
@@ -56,7 +57,7 @@ class _LabelFakeEngine implements OcrEngine {
 
   @override
   Future<OcrPageResult> recognizeRegion(
-    File imageFile,
+    Uint8List encodedImageBytes,
     ui.Rect region, {
     required OcrScript script,
     double pixelScale = 1.0,
@@ -95,7 +96,7 @@ void main() {
     final pipeline = OcrPipeline(engine: engine);
 
     final context = await pipeline.run(
-      image,
+      image.readAsBytesSync(),
       layoutHint: InputLayoutHint.livelyV1,
     );
 
@@ -115,7 +116,7 @@ void main() {
     final engine = _LabelFakeEngine();
     final pipeline = OcrPipeline(engine: engine);
 
-    final context = await pipeline.run(image);
+    final context = await pipeline.run(image.readAsBytesSync());
 
     expect(context.layoutHint, isNull);
     expect(context.layoutKind, isNot(LayoutKind.livelyV1));

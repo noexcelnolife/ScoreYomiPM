@@ -41,6 +41,10 @@ class RegionOcrRunner {
 
   /// [pageResult]（全体 OCR 結果・寸法必須）を基にクロップ再 OCR を実行する。
   ///
+  /// [encodedImageBytes] は元画像のエンコード済みバイト列（PNG/JPEG）。
+  /// ファイル読み込み（readAsBytes）は呼び出し側（IO 層）で 1 箇所に寄せて
+  /// 渡す（P3: OcrEngine は barty入力化）。
+  ///
   /// [anchors] は ST-3.5 の UI アンカー検出結果（省略/null = 現行動作）。
   /// 領域算出（RegionSpecBuilder）だけに影響し、認識実行の契約は変わらない。
   ///

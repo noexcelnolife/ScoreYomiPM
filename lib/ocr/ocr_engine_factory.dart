@@ -1,13 +1,14 @@
+/// 実行環境に応じた [OcrEngine] の生成口（条件付き export）。
+///
+/// WHY(条件付き export か): `main.dart` はコンポジションルートとして
+/// エンジンの生成を 1 箇所に集めるが、Web では ML Kit が存在しない。
+/// 呼び出し側に分岐を書かせず、プラットフォーム判定をこの 1 ファイルに閉じる。
+///
+/// WHY(`dart.library.js_interop` か): Web 判定の鍵はプロジェクト内で
+/// `dart.library.js_interop` に統一している（`dart.library.html` は
+/// `package:web` への移行後は Web 以外でも真になり得る）。
 library;
 
-import 'ocr_engine.dart';
-
-/// WHY: Web（dart:js_interop）では dart:io の File / ML Kit が利用できないため、
-/// プラットフォームごとに異なる OcrEngine 実装を条件付きインポートで切り替える。
-///
-/// io プラットフォーム → ocr_engine_io.dart（MlKitOcrEngine via createOcrEngine）
-/// web プラットフォーム → ocr_engine_web.dart（UnsupportedOcrEngine via createOcrEngine）
-///
-/// `dart.library.js_interop` を使用する条件は、lib/ui/file_export_gateway.dart
-/// と揃える（P4a との一貫性）。
-export 'ocr_engine_io.dart' if (dart.library.js_interop) 'ocr_engine_web.dart';
+export 'ocr_engine_io.dart'
+    if (dart.library.js_interop) 'ocr_engine_web.dart'
+    show createOcrEngine;

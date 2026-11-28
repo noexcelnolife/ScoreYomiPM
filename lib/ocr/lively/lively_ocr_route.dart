@@ -1,5 +1,6 @@
-import 'dart:typed_data';
 import 'dart:ui';
+
+import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
@@ -100,61 +101,54 @@ class LivelyOcrRoute {
         failureReason: 'パネルを切り出せませんでした',
       );
     }
-    final panelResult = await _recognize('panel', panel);
-      final anchor = LivelyAnchor.detect(panelResult.elements);
-      if (anchor == null) {
-        return LivelyOcrOutcome(
-          extraction: null,
-          regionOcr: titleRegion,
-          failureReason: 'パネル内の行ラベルから基準点を作れませんでした',
-        );
-      }
-      final panelValues = parser.parse(
-        panelResult.elements,
-        toP: (c) => Offset(anchor.pOfX(c.dx), anchor.pOfY(c.dy)),
-        rows: panelRows,
-      );
-      final counters = await _readBlock(
-        panel,
-        anchor,
-        livelyCounterBlockP,
-        blockHeight,
-        const <LivelyRow>{
-          LivelyRow.cool,
-          LivelyRow.great,
-          LivelyRow.good,
-          LivelyRow.bad,
-        },
-      );
-      final combos = await _readBlock(
-        panel,
-        anchor,
-        livelyComboBlockP,
-        blockHeight,
-        const <LivelyRow>{LivelyRow.combo},
-      );
-      final scoreValues = await _readBlock(
-        panel,
-        anchor,
-        livelyScoreBlockP,
-        cellHeight,
-        const <LivelyRow>{LivelyRow.score},
-      );
-      final extraction = merger.extract(
-        panel: panelValues,
-        counterBlock: counters,
-        comboBlock: combos,
-        scoreBlock: scoreValues,
-        sourceElementCount: pageResult.elements.length,
-      );
-      return LivelyOcrOutcome(extraction: extraction, regionOcr: titleRegion);
-    } on OcrEngineException {
+    final panelResult = await _recognize(panel);
+    final anchor = LivelyAnchor.detect(panelResult.elements);
+    if (anchor == null) {
       return LivelyOcrOutcome(
         extraction: null,
         regionOcr: titleRegion,
-        failureReason: 'OCR 認識に失敗しました',
+        failureReason: 'パネル内の行ラベルから基準点を作れませんでした',
       );
     }
+    final panelValues = parser.parse(
+      panelResult.elements,
+      toP: (c) => Offset(anchor.pOfX(c.dx), anchor.pOfY(c.dy)),
+      rows: panelRows,
+    );
+    final counters = await _readBlock(
+      panel,
+      anchor,
+      livelyCounterBlockP,
+      blockHeight,
+      const <LivelyRow>{
+        LivelyRow.cool,
+        LivelyRow.great,
+        LivelyRow.good,
+        LivelyRow.bad,
+      },
+    );
+    final combos = await _readBlock(
+      panel,
+      anchor,
+      livelyComboBlockP,
+      blockHeight,
+      const <LivelyRow>{LivelyRow.combo},
+    );
+    final scoreValues = await _readBlock(
+      panel,
+      anchor,
+      livelyScoreBlockP,
+      cellHeight,
+      const <LivelyRow>{LivelyRow.score},
+    );
+    final extraction = merger.extract(
+      panel: panelValues,
+      counterBlock: counters,
+      comboBlock: combos,
+      scoreBlock: scoreValues,
+      sourceElementCount: pageResult.elements.length,
+    );
+    return LivelyOcrOutcome(extraction: extraction, regionOcr: titleRegion);
   }
 
   /// パネル内の 1 ブロックを切り出して読み、P 単位へ写して返す。
@@ -172,7 +166,7 @@ class LivelyOcrRoute {
     final crop = LivelyImageOps.cropEnhanced(panel, rect, height);
     if (crop == null) return const {};
     try {
-      final result = await _recognize('block', crop);
+      final result = await _recognize(crop);
       final width = (result.imageWidth ?? crop.width).toDouble();
       final heightPx = (result.imageHeight ?? crop.height).toDouble();
       if (width <= 0 || heightPx <= 0) return const {};
@@ -189,12 +183,10 @@ class LivelyOcrRoute {
     }
   }
 
-  Future<OcrPageResult> _recognize(
-    String name,
-    img.Image image,
-  ) async {
-    final jpgBytes = img.encodeJpg(image, quality: jpegQuality);
-    return engine.recognize(jpgBytes);
+  Future<OcrPageResult> _recognize(img.Image image) async {
+    // P3: 一時ファイル書き出しを廃止し、メモリ上のバイト列を engine に渡す。
+    final pngBytes = img.encodePng(image);
+    return engine.recognize(pngBytes);
   }
 
   /// パネルより上を曲名帯として渡す（曲名はパネルの外にある）。

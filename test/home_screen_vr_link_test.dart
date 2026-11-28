@@ -13,6 +13,7 @@
 // runAsync ポールの長さ延長でも解消せず）があるため、単独 isolate で走らせる。
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
@@ -32,7 +33,7 @@ import 'fake_play_record_repository.dart';
 import 'test_image_helper.dart';
 import 'root_bundle_warmup.dart';
 
-class _FakeSongDatabaseService implements SongDatabaseService {
+class _FakeSongDatabaseService extends SongDatabaseService {
   @override
   Future<String> loadDistributionUrl() async => '';
 
@@ -48,7 +49,11 @@ class _FakeSongDatabaseService implements SongDatabaseService {
       const SongDbUpdateResult(status: SongDbUpdateStatus.skippedNoUrl);
 
   @override
-  Future<SongImportResult> importAdditionalJson(String sourceFilePath) async =>
+  Future<SongImportResult> importAdditionalJson(
+    Uint8List bytes, {
+    required String fileName,
+    int? declaredLength,
+  }) async =>
       const SongImportResult(success: false);
 
   @override

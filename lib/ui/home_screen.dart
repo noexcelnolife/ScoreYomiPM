@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'sharing_intent_receiver.dart';
 
@@ -21,7 +22,9 @@ import '../ocr/pipeline.dart';
 import '../ocr/song_entry.dart';
 import '../ocr/song_repository.dart';
 import '../ocr/song_title_matcher.dart';
+import '../platform/platform_capabilities.dart';
 import '../songdb/song_database_service.dart';
+import 'app_footer.dart';
 import 'backup_screen.dart';
 import 'capture_screen.dart';
 import 'file_export_gateway.dart';
@@ -51,6 +54,7 @@ class HomeScreen extends StatefulWidget {
     required this.playRecordRepository,
     this.imagePicker,
     this.imagePickerFactory = ImagePicker.new,
+    this.capabilities = const LocalCapabilities(),
     this.mainSongRepository,
     this.additionalSongRepository,
     this.sharingIntentReceiver,
@@ -69,6 +73,14 @@ class HomeScreen extends StatefulWidget {
 
   /// FR-4: テストで差し替える画像ピッカー（null ならファクトリで既定実装を生成）。
   final ImagePicker? imagePicker;
+
+  /// この環境で可能な操作（撮影・共有インテント受信・辞書更新）。
+  ///
+  /// WHY(既定を全機能有効にするか): 既定は端末アプリの挙動であり、ブラウザ版は
+  /// `main` から明示的に差し替える。既定を「何もできない」にすると、注入を忘れた
+  /// 組み立てが静かに機能を失う。逆に既定を端末相当にしておけば、注入漏れは
+  /// 「ブラウザで撮影ボタンが出る」という目に見える形で表面化する。
+  final PlatformCapabilities capabilities;
 
   /// 未注入（null）時に既定実装を生成するファクトリ。既定は本物の ImagePicker。
   ///
@@ -177,7 +189,13 @@ class _HomeScreenState extends State<HomeScreen> {
   static const int _recentRecordCount = 3;
 
   _HomePhase _phase = _HomePhase.idle;
-  File? _selectedImage;
+
+  /// プレビュー用の画像バイト列（OCR に渡したものと同じ）。
+  ///
+  /// WHY(File ではなくバイト列か): 取り込み経路はどの環境でもバイト列になる。
+  /// `Image.file` は `dart:io` を要求し、ブラウザでは File を作れないため
+  /// プレビューだけが落ちる。バイト列なら全環境で同じ描画になる。
+  Uint8List? _selectedPreviewBytes;
   String? _errorMessage;
 
   /// 最近の記録（未取得・取得失敗時は null = セクション非表示）。
@@ -278,8 +296,16 @@ class _HomeScreenState extends State<HomeScreen> {
   int _songDbRevision = 0;
 
   /// 辞書が差し替わったときの後始末（子の SongDbSection から呼ばれる）。
-  void _handleSongDbChanged() {
+  Future<void> _handleSongDbChanged() async {
     if (!mounted) return;
+    final mainRepo = widget.mainSongRepository;
+    if (mainRepo is ReloadableSongRepository) {
+      await (mainRepo as ReloadableSongRepository).reload();
+    }
+    final additionalRepo = widget.additionalSongRepository;
+    if (additionalRepo is ReloadableSongRepository) {
+      await (additionalRepo as ReloadableSongRepository).reload();
+    }
     // WHY: 古い辞書のままのキャッシュを捨て、タイトル行の件数を読み直させる。
     _liveSongSearch.invalidate();
     setState(() {
@@ -311,6 +337,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _refreshRecentRecords();
     final SharingIntentReceiver? receiver = widget.sharingIntentReceiver;
     if (receiver == null) return;
+
+    // WHY(能力で購読を囲むか): ブラウザには共有インテントの受け口が無く、
+    // 購読を張るとプラグイン未実装の例外でホーム画面の構築ごと失敗する。
+    // 受信できる環境でだけ冷起動チェックと購読を行う。
+    if (!widget.capabilities.canReceiveShareIntent) return;
 
     // 冷起動：起動直後に初期インテントをチェック
     receiver.getInitialImagePath().then((String? path) {
@@ -358,8 +389,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 対象種別。null のときは ST-1 自動分類のみでレイアウトを決定する（共有
   /// インテント経由 = 現行挙動完全不変・裁定 A）。
   Future<_OcrRunOutcome> _runOcr(
-    File imageFile, {
+    Uint8List imageBytes, {
     InputLayoutHint? layoutHint,
+    String? sourcePath,
   }) async {
     // WHY(#13 フォローアップ・検収裁定 2026-11-23): pipeline 側は毎 run で
     // MergedSongRepository を再構築するため、ライブ検索の辞書キャッシュも
@@ -374,8 +406,9 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     try {
       final OcrPipelineContext context = await pipeline.run(
-        imageFile,
+        imageBytes,
         layoutHint: layoutHint,
+        sourcePath: sourcePath,
       );
       final OcrPageResult? pageResult = context.pageResult;
       if (pageResult == null) {
@@ -395,7 +428,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // FR-4: OCR 実行系の失敗のみ、画像を失わないよう未確定レコードとして
       // 自動保存する（設計書 §4 フロー 2）。想定外のエラーは従来どおり
       // メッセージ表示のみとする。
-      await _savePendingOnFailure(imageFile);
+      await _savePendingOnFailure(imageBytes);
       return _OcrRunOutcome.failure('OCRの実行に失敗しました: ${error.message}');
     } catch (error) {
       // WHY: PoC では想定外の例外も握りつぶさず、エラーカードへ出して
@@ -409,7 +442,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// WHY: プレーシェア画像は一度きりの情報源で、失敗時に破棄すると手入力の
   /// 機会を失う。自動保存自体の失敗はログのみに留め、元の OCR 失敗メッセージ
   /// 表示を優先させる（二重のエラー演出をしない）。
-  Future<void> _savePendingOnFailure(File imageFile) async {
+  Future<void> _savePendingOnFailure(Uint8List imageBytes) async {
     try {
       await widget.playRecordRepository.create(
         PlayRecordDraft(
@@ -417,7 +450,7 @@ class _HomeScreenState extends State<HomeScreen> {
           status: PlayRecordStatus.pending,
           source: PlayRecordSource.playshare,
         ),
-        imageFile,
+        imageBytes,
       );
     } catch (error) {
       developer.log('未確定レコードの自動保存に失敗: $error');
@@ -443,18 +476,24 @@ class _HomeScreenState extends State<HomeScreen> {
   /// 非 null。共有インテント経由（_handleSharedImage）は null を渡す（裁定 A）。
   /// v5 機能 A: [initialMachine] も種別選択シート経由のみ非 null（裁定 A 踏襲）。
   Future<void> _runOcrAndNavigate(
-    File imageFile, {
+    Uint8List imageBytes, {
     InputLayoutHint? layoutHint,
     String? initialMachine,
+    String? sourcePath,
   }) async {
     setState(() {
-      _selectedImage = imageFile;
+      // WHY(バイト列で持つか): 取り込み経路はすでにバイト列なので、プレビュー
+      // だけのために `dart:io` の File を作り直す必要が無い。ブラウザには
+      // File が存在せず（`File(picked.path)` は実行時に失敗する）、
+      // パスの有無でプレビューの有無が変わるのも望ましくない。
+      _selectedPreviewBytes = imageBytes;
       _phase = _HomePhase.running;
       _errorMessage = null;
     });
     final _OcrRunOutcome outcome = await _runOcr(
-      imageFile,
+      imageBytes,
       layoutHint: layoutHint,
+      sourcePath: sourcePath,
     );
     if (!mounted) {
       return;
@@ -475,7 +514,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (pageResult != null) {
       await Navigator.of(context).push(
         OcrResultScreen.route(
-          imageFile: imageFile,
+          // WHY(ここで読まないか): 原画像の読み込みは実 I/O。遷移の直前に
+          // await すると、画面が出るまでディスク待ちになる。読むのは遷移先
+          // （プレビュー表示と保存の直前）に任せ、関数だけ渡す。
+          // 入力はすでにバイト列なので、読み直しではなく同じ値を渡すだけ。
+          loadImageBytes: () async => imageBytes,
           pageResult: pageResult,
           extractionResult: outcome.extractionResult,
           songMatchResult: outcome.songMatchResult,
@@ -496,7 +539,7 @@ class _HomeScreenState extends State<HomeScreen> {
       // しない。OCR 失敗などで遷移していない場合（pageResult == null）は
       // エラーカードと合わせて取り込み直しの文脈として画像を保持する。
       setState(() {
-        _selectedImage = null;
+        _selectedPreviewBytes = null;
       });
       // WHY(v4 案1): 確認・修正画面で保存/未確定保存が行われた可能性がある
       // ため、ホーム復帰時に最近の記録を更新する。
@@ -555,6 +598,8 @@ class _HomeScreenState extends State<HomeScreen> {
             machine: machine,
           ),
           onManualEntry: (String? machine) => _openManualEntry(machine),
+          canCaptureWithCamera: widget.capabilities.canCaptureWithCamera,
+        imagePickerLabel: widget.capabilities.imagePickerLabel,
         );
       },
     );
@@ -582,10 +627,15 @@ class _HomeScreenState extends State<HomeScreen> {
       // ユーザーが選択をキャンセルした場合は何もしない。
       return;
     }
-    final File imageFile = File(picked.path);
+    // WHY(XFile から直接読むか): ブラウザでは `picked.path` が `blob:` URL に
+    // なり、`File(picked.path)` は実行時に失敗する（`dart:io` は Web で
+    // 使えない）。XFile.readAsBytes は全プラットフォームで同じ結果になる。
+    final Uint8List imageBytes = await picked.readAsBytes();
     // WHY(v5 機能 A): シートで選ばれた機種だけを OCR 画面の初期値へ渡す。
+    // 原画像はここで1度だけ読み、以降はバイト列で運ぶ（OCR の入力契約）。
     await _runOcrAndNavigate(
-      imageFile,
+      imageBytes,
+      sourcePath: picked.path,
       layoutHint: layoutHint,
       initialMachine: machine,
     );
@@ -623,7 +673,8 @@ class _HomeScreenState extends State<HomeScreen> {
           return;
         }
         await _runOcrAndNavigate(
-          File(path),
+          await File(path).readAsBytes(),
+          sourcePath: path,
           layoutHint: layoutHint,
           initialMachine: machine,
         );
@@ -651,7 +702,8 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       final File imageFile = File(picked.path);
       await _runOcrAndNavigate(
-        imageFile,
+        await imageFile.readAsBytes(),
+        sourcePath: imageFile.path,
         layoutHint: layoutHint,
         initialMachine: machine,
       );
@@ -689,7 +741,10 @@ class _HomeScreenState extends State<HomeScreen> {
   /// hint なし（自動分類）のまま。テスト home_screen_species_sheet_test.dart が
   /// この不変条件を固定する。
   Future<void> _handleSharedImage(File imageFile) async {
-    await _runOcrAndNavigate(imageFile);
+    await _runOcrAndNavigate(
+      await imageFile.readAsBytes(),
+      sourcePath: imageFile.path,
+    );
   }
 
   /// バックアップ画面を開く（タスク 01a20c14）。
@@ -714,9 +769,9 @@ class _HomeScreenState extends State<HomeScreen> {
       importService = BackupImportService(
         listRecords: repository.listAll,
         writer: repository as PlayRecordBulkWriter,
-        // メモのテンプレートは記録とは別のファイルなので、専用の repository を
-        // 渡さない限り ZIP に同梱されない（null なら従来どおり記録のみ）。
         memoTemplateRepository: widget.memoTemplateRepository,
+        songDatabaseService: widget.songDatabaseService,
+        additionalSongRepository: _additionalSongRepo(widget.additionalSongRepository),
       );
     } else {
       importService = null;
@@ -727,6 +782,7 @@ class _HomeScreenState extends State<HomeScreen> {
           repository: repository,
           appVersion: kAppVersion,
           memoTemplateRepository: widget.memoTemplateRepository,
+          songDatabaseService: widget.songDatabaseService,
         ),
         fileGateway: const PlatformFileExportGateway(),
         importService: importService,
@@ -777,6 +833,11 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  /// `widget.additionalSongRepository` が `ReloadableSongRepository` ならそのまま返し、
+  /// そうでなければ `null` を返す（型安全なダウンキャスト）。
+  ReloadableSongRepository? _additionalSongRepo(SongRepository? repo) =>
+      (repo is ReloadableSongRepository) ? repo as ReloadableSongRepository : null;
+
   @override
   Widget build(BuildContext context) {
     final ThemeData theme = Theme.of(context);
@@ -812,6 +873,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 // 最下位に置いていたが、管理系の操作どうしを並べる指示が優先。
                 _buildBackupSection(),
                 _buildErrorSection(theme),
+                // WHY(最後の child): アプリ名・バージョン・リポジトリ URL は
+                // ホームの一番下に置く（ユーザー要求 2026-11-28）。他の節が
+                // 増えても最下部に残るよう、常に children の末尾に置く。
+                const AppFooter(),
               ],
             ),
           ),
@@ -898,6 +963,8 @@ class _HomeScreenState extends State<HomeScreen> {
   /// WHY: 実利用では毎回操作しないため既定は閉じて画面ノイズを減らす。
   /// 展開時のみ SongDbSection（ヘッダ無し）を表示する。
   Widget _buildSongDbSection() {
+    // WHY: 能力フラグ（canUpdateSongDatabaseFromUrl / canImportSongDatabaseJson）
+    // で UI を出し分けるため、本節はプラットフォーム共通で常に描画する。
     return ExpansionTile(
       title: const Text('収録曲辞書'),
       // WHY(案A): 折りたたみ中でも辞書の規模が分かるよう、サジェスト対象の
@@ -914,6 +981,8 @@ class _HomeScreenState extends State<HomeScreen> {
           seedSongCount: _liveSongSearch.seedSongCount,
           totalSongCount: _liveSongSearch.totalSongCount,
           onDictionaryChanged: _handleSongDbChanged,
+          canUpdateFromUrl: widget.capabilities.canUpdateSongDatabaseFromUrl,
+          canImportJson: widget.capabilities.canImportSongDatabaseJson,
         ),
       ],
     );
@@ -921,13 +990,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// 選択済み画像のプレビュー、または未選択時の案内を表示する。
   Widget _buildImageSection(ThemeData theme) {
-    final File? selectedImage = _selectedImage;
-    if (selectedImage != null) {
+    final Uint8List? previewBytes = _selectedPreviewBytes;
+    if (previewBytes != null) {
       return Column(
         children: <Widget>[
           Card(
             clipBehavior: Clip.antiAlias,
-            child: Image.file(selectedImage, fit: BoxFit.contain),
+            // WHY(memory か): プレビューの元になるのは OCR に渡したバイト列
+            // そのもので、取り込み経路はすでにバイト列になっている。
+            // `Image.file` は `dart:io` の File を要求するため、ブラウザでは
+            // 描画できず（そもそも File を作れない）、パスの有無でプレビューの
+            // 有無が変わってしまう。バイト列で描けば全環境で同じ挙動になる。
+            child: Image.memory(previewBytes, fit: BoxFit.contain),
           ),
           const SizedBox(height: 24),
         ],
@@ -938,6 +1012,28 @@ class _HomeScreenState extends State<HomeScreen> {
 
   /// 画像未選択時の案内表示。
   Widget _buildIdleIntro(ThemeData theme) {
+    // WHY(画像を取り込めない環境で文言を差し替えるか): 「リザルト画面を選択して
+    // OCR で読み取る」は、その手段が無い環境では実行できない指示になる。
+    // 代わりに、実際に使える導線（手入力・バックアップ復元）を案内する。
+    //
+    // WHY(canPickImages で分岐するか): 取り込みの入口は「保存済みの画像を選ぶ」
+    // と「その場で撮る」に分かれ、ブラウザ版は前者だけができる。以前は 1 つの
+    // フラグで両方を表していたため、ブラウザ版でもこの案内が出ていた。
+    if (!widget.capabilities.canPickImages) {
+      return Column(
+        children: <Widget>[
+          Icon(Icons.edit_note, size: 72, color: theme.colorScheme.primary),
+          const SizedBox(height: 16),
+          Text(
+            'この環境は画像からの読み取りに対応していません。'
+            '記録は手入力か、バックアップの復元で追加してください',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyLarge,
+          ),
+          const SizedBox(height: 24),
+        ],
+      );
+    }
     return Column(
       children: <Widget>[
         Icon(Icons.image_outlined, size: 72, color: theme.colorScheme.primary),
@@ -959,13 +1055,50 @@ class _HomeScreenState extends State<HomeScreen> {
   /// スピナーに置換されるため、ガイドも自然に消える（追加分岐なし）。
   Widget _buildActionSection(ThemeData theme) {
     if (_phase == _HomePhase.running) {
-      return const Column(
+      // WHY(初回だけ説明を足すか): ブラウザ版は初回に約 69MB（認識モデル
+      // 21.5MB を含む）を取りに行くため、初回の 1 回だけ待ち時間が桁違いに
+      // 長い。「OCRを実行中…」だけだと固まったように見え、タブを閉じられる。
+      // 2 回目以降はブラウザにもエンジンにもキャッシュが効くので出さない。
+      //
+      // WHY(エンジンに聞くか): 読み込みが要るかどうかは環境依存の実装詳細で、
+      // 画面が `kIsWeb` で分岐すると判定が 2 箇所に散る。`isPreparing` は
+      // エンジンが名乗る性質（既定 false）なので、画面は環境を知らずに済む。
+      // 読むのは実行開始時の 1 回だけ。`running` に入る時点で読めば足りる。
+      final bool isLoadingEngine = widget.ocrEngine.isPreparing;
+      return Column(
         children: <Widget>[
           // WHY: 外側 Column が CrossAxisAlignment.stretch のため Center で包まないと
           // スピナーが横幅いっぱいに引き伸ばされ楕円に見える。36px 中央表示を維持する。
-          Center(child: CircularProgressIndicator()),
-          SizedBox(height: 16),
-          Center(child: Text('OCRを実行中…')),
+          const Center(child: CircularProgressIndicator()),
+          const SizedBox(height: 16),
+          const Center(child: Text('OCRを実行中…')),
+          if (isLoadingEngine) ...<Widget>[
+            const SizedBox(height: 8),
+            Center(
+              child: Text(
+                '初回のみ読み取りエンジンを読み込んでいます',
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.secondary,
+                ),
+              ),
+            ),
+          ],
+        ],
+      );
+    }
+    // WHY(画像を取り込めない環境でボタンを差し替えるか): 取り込みは OCR が
+    // 前提で、その手段が無い環境では押しても必ず失敗する。ただし手入力の
+    // 入口は必要なので、ボタン自体は残し、行き先だけを種別選択シートではなく
+    // 手入力画面へ変える（押せないボタンを残さない）。
+    if (!widget.capabilities.canPickImages) {
+      return Column(
+        children: <Widget>[
+          FilledButton.icon(
+            onPressed: () => _openManualEntry(null),
+            icon: const Icon(Icons.edit_note),
+            label: const Text('記録を追加'),
+          ),
         ],
       );
     }
@@ -1020,3 +1153,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 }
+
+
+

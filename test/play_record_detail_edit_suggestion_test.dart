@@ -86,7 +86,7 @@ class _FakeSongRepository implements SongRepository {
   }
 }
 
-class _FakeSongDatabaseService implements SongDatabaseService {
+class _FakeSongDatabaseService extends SongDatabaseService {
   @override
   Future<String> loadDistributionUrl() async => '';
 
@@ -102,7 +102,11 @@ class _FakeSongDatabaseService implements SongDatabaseService {
       const SongDbUpdateResult(status: SongDbUpdateStatus.skippedNoUrl);
 
   @override
-  Future<SongImportResult> importAdditionalJson(String sourceFilePath) async =>
+  Future<SongImportResult> importAdditionalJson(
+    Uint8List bytes, {
+    required String fileName,
+    int? declaredLength,
+  }) async =>
       const SongImportResult(success: false);
 
   @override

@@ -1,0 +1,39 @@
+{
+    "name": "スコアヨミPM",
+    "short_name": "スコアヨミ",
+    "id": "./",
+    "start_url": ".",
+    "scope": ".",
+    "display": "standalone",
+    "lang": "ja",
+    "dir": "ltr",
+    "background_color": "#FFFFFF",
+    "theme_color": "#3F51B5",
+    "description": "ポップンミュージックのリザルト画像からスコアを読み取って記録するアプリ",
+    "prefer_related_applications": false,
+    "categories": ["entertainment", "utilities"],
+    "icons": [
+        {
+            "src": "icons/Icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        },
+        {
+            "src": "icons/Icon-maskable-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "maskable"
+        },
+        {
+            "src": "icons/Icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}

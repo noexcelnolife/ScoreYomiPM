@@ -9,6 +9,7 @@
 // (6) 記録 0 件・取得失敗時は最近の記録セクションを非表示（§2.5）
 // (7) エクスポート・インポートの導線（タスク 01a20c14・収録曲辞書の直後）
 
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -21,7 +22,7 @@ import 'fake_play_record_repository.dart';
 import 'root_bundle_warmup.dart';
 
 /// 曲辞書サービスのフェイク（home_screen_test.dart のローカルフェイクと同型）。
-class _FakeSongDatabaseService implements SongDatabaseService {
+class _FakeSongDatabaseService extends SongDatabaseService {
   @override
   Future<String> loadDistributionUrl() async => '';
 
@@ -37,7 +38,11 @@ class _FakeSongDatabaseService implements SongDatabaseService {
       const SongDbUpdateResult(status: SongDbUpdateStatus.skippedNoUrl);
 
   @override
-  Future<SongImportResult> importAdditionalJson(String sourceFilePath) async =>
+  Future<SongImportResult> importAdditionalJson(
+    Uint8List bytes, {
+    required String fileName,
+    int? declaredLength,
+  }) async =>
       const SongImportResult(success: false);
 
   @override
@@ -130,7 +135,17 @@ void main() {
     await tester.pumpWidget(homeWidget(FakePlayRecordRepository()));
     await tester.pumpAndSettle();
 
-    expect(find.text('スコアヨミPM'), findsOneWidget);
+    // WHY(AppBar に限定するか): 2026-11-28 の HOME-FOOTER（01a22223）でアプリ名が
+    // ホーム最下部にも出る。find.text は画面全体を見るため、この検証の意図
+    // （AppBar のタイトルがこの名前であること）に対して過剰一致になる。範囲を絞り、
+    // 期待する個数は変えない（厳格化であって緩和ではない）。
+    expect(
+      find.descendant(
+        of: find.byType(AppBar),
+        matching: find.text('スコアヨミPM'),
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('（PoC）'), findsNothing);
   });
 

@@ -9,10 +9,33 @@
 // （ExpansionTile は maintainState=false）が子を破棄すると畳んだ時点で消えて
 // いたため、辞書の状態行と最終操作行として常設化した（リード裁定 2026-11-24）。
 // 失敗・スキップの SnackBar 通知だけは従来どおり残す。
+import 'dart:typed_data';
+
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../songdb/song_database_service.dart';
+
+/// ファイル選択で得られたバイト列とファイル名。
+///
+/// WHY: Web（dart:html）では `XFile.path`（ローカルファイルパス文字列）が
+/// 開けないため、境界からパスを排除しバイト列＋名前で扱う（S1 設計 §2.1）。
+class PickedFile {
+  const PickedFile({
+    required this.name,
+    required this.bytes,
+    this.declaredLength,
+  });
+
+  final String name;
+  final Uint8List bytes;
+
+  /// 選択時点で分かっている元ファイルのサイズ（バイト）。
+  ///
+  /// WHY(サイズを別に持つか): 上限超過のファイルは読み込まずに [bytes] を空のまま
+  /// 返し、判定と文言はサービスへ委ねる。そのために「元のサイズ」だけを申告する。
+  final int? declaredLength;
+}
 
 /// 収録曲辞書セクションの StatefulWidget。
 class SongDbSection extends StatefulWidget {
@@ -26,6 +49,8 @@ class SongDbSection extends StatefulWidget {
     this.seedSongCount,
     this.totalSongCount,
     this.onDictionaryChanged,
+    this.canUpdateFromUrl = true,
+    this.canImportJson = true,
   });
 
   /// 収録曲 DB 操作サービス（抽象にのみ依存する・DIP）。
@@ -34,11 +59,18 @@ class SongDbSection extends StatefulWidget {
   /// 見出し「収録曲辞書」を表示するか。false で埋め込み先が見出しを持つ。
   final bool showHeader;
 
+  /// 配信 URL からの取得・更新 UI（URL 入力欄・更新ボタン）を表示するか。
+  final bool canUpdateFromUrl;
+
+  /// ローカル JSON の追加取り込みボタンを表示するか。
+  final bool canImportJson;
+
   /// 追加 DB の JSON ファイルを選択する関数。null でキャンセル。
   ///
   /// WHY: デフォルト引数で注入可能にし、ウィジェットテストでは
   /// 実際のファイル選択ダイアログへ依存しないよう差し替える（DIP）。
-  final Future<String?> Function() pickAdditionalFile;
+  /// Web ではパス文字列が開けないため、バイト列＋名前を返す（S1）。
+  final Future<PickedFile?> Function() pickAdditionalFile;
 
   /// 内蔵シード辞書の曲数を返す（null は「不明」＝「—」表示）。
   final Future<int?> Function()? seedSongCount;
@@ -47,14 +79,17 @@ class SongDbSection extends StatefulWidget {
   final Future<int?> Function()? totalSongCount;
 
   /// 辞書が実際に差し替わったときに呼ぶ（親の曲数表示を更新してもらう）。
-  final VoidCallback? onDictionaryChanged;
+    final Future<void> Function()? onDictionaryChanged;
 
   @override
   State<SongDbSection> createState() => _SongDbSectionState();
 }
 
 /// file_selector による既定の追加 DB ファイル選択。
-Future<String?> defaultPickAdditionalFile() async {
+///
+/// Web では `XFile.path` が開けないため、`readAsBytes()` でバイト列を読み
+/// 出し、`PickedFile`（バイト列＋名前）を返す（S1）。
+Future<PickedFile?> defaultPickAdditionalFile() async {
   const XTypeGroup jsonType = XTypeGroup(
     label: 'JSON',
     extensions: <String>['json'],
@@ -62,7 +97,21 @@ Future<String?> defaultPickAdditionalFile() async {
   final XFile? file = await openFile(
     acceptedTypeGroups: <XTypeGroup>[jsonType],
   );
-  return file?.path;
+  if (file == null) return null;
+  final int length = await file.length();
+  // WHY(読む前にサイズを見るか): readAsBytes() を先に呼ぶと、取り違えて巨大な
+  // ファイルを選んだときにその全体をメモリへ載せてしまう（モバイルのブラウザでは
+  // タブが落ちる）。上限超過は空のバイト列と申告サイズだけを渡し、拒否の判定と
+  // 文言はサービス側へ一本化する。
+  if (length > kMaxAdditionalJsonBytes) {
+    return PickedFile(name: file.name, bytes: Uint8List(0), declaredLength: length);
+  }
+  final Uint8List bytes = await file.readAsBytes();
+  return PickedFile(
+    name: file.name,
+    bytes: bytes,
+    declaredLength: length,
+  );
 }
 
 class _SongDbSectionState extends State<SongDbSection> {
@@ -125,7 +174,7 @@ class _SongDbSectionState extends State<SongDbSection> {
     _handleUpdateResult(result);
     if (result.status == SongDbUpdateStatus.applied) {
       // WHY: 辞書が入れ替わったので、親のライブ検索キャッシュと曲数表示を作り直す。
-      widget.onDictionaryChanged?.call();
+      await widget.onDictionaryChanged?.call();
     }
     await _refreshStatus();
   }
@@ -152,14 +201,18 @@ class _SongDbSectionState extends State<SongDbSection> {
 
   /// 追加 DB の JSON ファイルを選択して取り込む。
   Future<void> _importAdditional() async {
-    final String? sourceFilePath = await widget.pickAdditionalFile();
+    final PickedFile? picked = await widget.pickAdditionalFile();
     // WHY: ファイル選択のキャンセルは操作として無視（サイレント）。
-    if (sourceFilePath == null) return;
+    if (picked == null) return;
     final SongImportResult result = await widget.songDatabaseService
-        .importAdditionalJson(sourceFilePath);
+        .importAdditionalJson(
+          picked.bytes,
+          fileName: picked.name,
+          declaredLength: picked.declaredLength,
+        );
     if (!mounted) return;
     if (result.success) {
-      widget.onDictionaryChanged?.call();
+      await widget.onDictionaryChanged?.call();
     } else {
       _showNoticeSnackBar(result.message ?? '追加辞書の取り込みに失敗しました。');
     }
@@ -221,45 +274,65 @@ class _SongDbSectionState extends State<SongDbSection> {
               Text('収録曲辞書', style: theme.textTheme.titleSmall),
               const SizedBox(height: 8),
             ],
-            TextField(
-              key: const ValueKey('song-db-url-field'),
-              controller: _urlController,
-              enabled: !_isBusy,
-              keyboardType: TextInputType.url,
-              decoration: const InputDecoration(
-                labelText: '配信URL',
-                hintText: 'https://…/main_v1.json（空なら内蔵辞書）',
-                border: OutlineInputBorder(),
+            if (widget.canUpdateFromUrl) ...<Widget>[
+              TextField(
+                key: const ValueKey('song-db-url-field'),
+                controller: _urlController,
+                enabled: !_isBusy,
+                keyboardType: TextInputType.url,
+                decoration: const InputDecoration(
+                  labelText: '配信URL',
+                  hintText: 'https://…/main_v1.json（空なら内蔵辞書）',
+                  border: OutlineInputBorder(),
+                ),
               ),
-            ),
-            const SizedBox(height: 8),
+              const SizedBox(height: 8),
+            ],
+            if (!widget.canUpdateFromUrl && widget.canImportJson) ...<Widget>[
+              Text(
+                'ブラウザ版では配信 URL からの更新はできません。JSON ファイルから追加できます。',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.6)),
+              ),
+              const SizedBox(height: 8),
+            ],
             Row(
               children: <Widget>[
-                Expanded(
-                  child: FilledButton(
-                    key: const ValueKey('song-db-update-button'),
-                    onPressed: _isBusy
-                        ? null
-                        : () {
-                            _runUpdate(saveUrlFromField: true);
-                          },
-                    child: const Text('DB取得・更新'),
+                if (widget.canUpdateFromUrl) ...<Widget>[
+                  Expanded(
+                    child: FilledButton(
+                      key: const ValueKey('song-db-update-button'),
+                      onPressed: _isBusy
+                          ? null
+                          : () {
+                              _runUpdate(saveUrlFromField: true);
+                            },
+                      child: const Text('DB取得・更新'),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: OutlinedButton(
-                    key: const ValueKey('song-db-import-button'),
-                    onPressed: _isBusy
-                        ? null
-                        : () {
-                            _importAdditional();
-                          },
-                    child: const Text('追加DBを取り込み'),
+                  const SizedBox(width: 8),
+                ],
+                if (widget.canImportJson) ...<Widget>[
+                  Expanded(
+                    child: OutlinedButton(
+                      key: const ValueKey('song-db-import-button'),
+                      onPressed: _isBusy
+                          ? null
+                          : () {
+                              _importAdditional();
+                            },
+                      child: const Text('追加DBを取り込み'),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
+            if (widget.canImportJson) ...<Widget>[
+              const SizedBox(height: 8),
+              Text(
+                '必要な項目は id と title だけです。',
+                style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.6)),
+              ),
+            ],
             if (_isBusy) ...<Widget>[
               const SizedBox(height: 8),
               const LinearProgressIndicator(),

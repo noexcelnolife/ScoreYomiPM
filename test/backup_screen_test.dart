@@ -18,6 +18,7 @@ import 'package:scoreyomipm/backup/backup_format_exception.dart';
 import 'package:scoreyomipm/backup/backup_import_service.dart';
 import 'package:scoreyomipm/data/play_record.dart';
 import 'package:scoreyomipm/data/play_record_bulk_writer.dart';
+import 'package:scoreyomipm/songdb/song_database_service.dart';
 import 'package:scoreyomipm/ui/file_export_gateway.dart';
 import 'package:scoreyomipm/ui/backup_screen.dart';
 
@@ -73,6 +74,7 @@ class _FakeWriter implements PlayRecordBulkWriter {
   Future<BulkImportResult> importAll(
     List<PlayRecord> records, {
     required bool replaceAll,
+    Map<String, Uint8List?>? imageBytesById,
   }) async {
     lastReplaceAll = replaceAll;
     return result;
@@ -115,10 +117,12 @@ _Harness _harness({
     exportService: BackupExportService(
       repository: repository,
       appVersion: kAppVersion,
+      songDatabaseService: FakeSongDatabaseServiceForTest(),
     ),
     importService: BackupImportService(
       listRecords: () async => existingRecords,
       writer: writer,
+      songDatabaseService: FakeSongDatabaseServiceForTest(),
     ),
     writer: writer,
     gateway: _FakeGateway(savePath: savePath),
@@ -209,6 +213,9 @@ void main() {
     await tester.pumpWidget(_screen(harness));
 
     await tester.tap(find.byKey(const ValueKey<String>('backup-export-zip')));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
     await tester.pumpAndSettle();
 
     expect(harness.gateway.saveCount, 1);
@@ -259,6 +266,9 @@ void main() {
     await tester.pumpWidget(_screen(harness));
 
     await tester.tap(find.byKey(const ValueKey<String>('backup-export-zip')));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    });
     await tester.pumpAndSettle();
 
     expect(harness.gateway.saveCount, 1);
@@ -521,4 +531,39 @@ void main() {
     expect(harness.gateway.saveCount, 1);
     expect(harness.gateway.savedFileName, 'scoreman-20261124-1230.zip');
   });
+}
+
+/// バックアップ画面テスト用のダミー SongDatabaseService。
+class FakeSongDatabaseServiceForTest extends SongDatabaseService {
+  @override
+  Future<SongImportResult> importAdditionalJson(
+    Uint8List bytes, {
+    required String fileName,
+    int? declaredLength,
+  }) async => throw UnimplementedError();
+
+  @override
+  Future<Uint8List?> readAdditionalJsonBytes() async => null;
+
+  @override
+  Future<void> writeAdditionalJsonBytes(Uint8List bytes) async {
+    // フェイク：何もしない。
+  }
+
+  @override
+  Future<String> loadDistributionUrl() async => throw UnimplementedError();
+
+  @override
+  Future<void> saveDistributionUrl(String url) async => throw UnimplementedError();
+
+  @override
+  Future<SongDatabaseStatus> loadStatus() async => throw UnimplementedError();
+
+  @override
+  Future<SongDbUpdateResult> updateFromConfiguredUrl() async =>
+      throw UnimplementedError();
+
+  @override
+  Future<SongDbUpdateResult> updateFromUrl(String url) async =>
+      throw UnimplementedError();
 }

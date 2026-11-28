@@ -26,15 +26,30 @@ enum OcrScript { latin, japanese }
 /// 変換する責務を持つ。パイプライン（lib/ocr/pipeline.dart）は
 /// このインターフェースのみを経由して OCR を呼び出すこと。
 abstract class OcrEngine {
-  /// [encodedImageBytes] を解析し、共通データモデルで結果を返す。
+  /// 初回のみ時間がかかる準備（Web のエンジン読み込み）の最中かどうか。
   ///
-  /// WHY: Web (dart:html) では dart:io の File が使えないため、
-  /// 認識対象をバイト列 (Uint8List) で受け取る。
+  /// WHY(契約に 1 本だけ足すか): ブラウザ版の OCR は、初回だけ認識モデルを
+  /// 通信で取りに行くため、最初の 1 回に限り待ち時間が桁違いに長い。UI は
+  /// その間だけ説明を出す必要があるが、待ち時間の内訳は実装固有の話である。
+  /// UI が `kIsWeb` や具象型で判定すると環境分岐が画面へ漏れるため、
+  /// 「実装が名乗る性質」として契約側に置く。
+  ///
+  /// 既定は false。準備のある実装だけが override する。具象メンバにしてある
+  /// のは、準備という概念が無い実装（ML Kit やテストの偽エンジン）に
+  /// 何も書かせないため。
+  ///
+  /// 意味は「初回読み込み中」に固定する。毎回の推論中を表すものではない
+  /// （推論の進捗が要るなら別名で足す）。
+  bool get isPreparing => false;
+
+  /// [encodedImageBytes]（PNG/JPEG エンコード済みバイト列）を解析し、
+  /// 共通データモデルで結果を返す。
   ///
   /// 失敗時は [OcrEngineException] を投げる。
   Future<OcrPageResult> recognize(Uint8List encodedImageBytes);
 
-  /// [encodedImageBytes] 内の [region]（画像座標・px）をクロップして再認識する。
+  /// [encodedImageBytes]（PNG/JPEG エンコード済みバイト列）内の [region]
+  ///（画像座標・px）をクロップして再認識する。
   ///
   /// Wave 2（spec.md §5.2 の領域クロップ再 OCR）で使う: 全体 OCR で
   /// 検出できなかったフィールド（判定数・レベル等）を、ラベル位置を実測

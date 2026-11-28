@@ -1,10 +1,11 @@
+/// IO 実装（Android/iOS）向けの [OcrEngine] 生成口。
+///
+/// `dart:io` と ML Kit に依存する唯一の実装を、Web ビルドの依存グラフへ
+/// 引き込まないために条件付き export の片側として分離している。
 library;
 
 import 'mlkit_engine.dart';
+import 'ocr_engine.dart';
 
-/// WHY: Web（dart:html / dart:js_interop）では dart:io の File が使えないため、
-/// ML Kit（Android/iOS のみ利用可能）を IO 側だけで提供する。
-///
-/// createOcrEngine() は条件付きインポート（ocr_engine_factory.dart）から呼ばれ、
-/// io プラットフォームでは MlKitOcrEngine を返す。
+/// ML Kit 実装のエンジンを生成する。
 OcrEngine createOcrEngine() => MlKitOcrEngine();

@@ -11,3 +11,17 @@
 // WHY(kAppVersion): リードの呼称が kAppVersion だったため、この名前で公開する
 // （バックアップ manifest の appVersion フィールドとは別物）。
 const String kAppVersion = '1.0.3+4';
+
+// アプリ名とリポジトリ URL（タスク 01a22223・ホーム最下部のフッター）。
+//
+// WHY(定数で持つか): ホーム最下部のフッター（アプリ名・バージョン・URL）は
+// 画面とテストの両方が同じ文字列を参照する。直書きすると二重管理になり、
+// 片方だけ直して食い違う。kAppVersion と同じく、表示専用の定数として持つ。
+//
+// WHY(kAppName を AppBar から流用しないか): AppBar の既存タイトルは
+// home_screen.dart 側の表示文字列で、画面ごとに表記が変わりうる。フッターは
+// 「アプリ名そのもの」を出す場なので、表示から切り離した定数を唯一の出所にする。
+const String kAppName = 'スコアヨミPM';
+
+/// 公開リポジトリの URL。フッターのリンク先。
+const String kRepositoryUrl = 'https://github.com/noexcelnolife/ScoreYomiPM';

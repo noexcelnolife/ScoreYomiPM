@@ -1,6 +1,7 @@
 // SongDbSection のウィジェットテスト（fake サービス＋fake ピッカーで検証）。
 import 'dart:async';
 import 'dart:io' show FileSystemException;
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,7 +9,7 @@ import 'package:scoreyomipm/songdb/song_database_service.dart';
 import 'package:scoreyomipm/ui/song_db_section.dart';
 
 /// テスト用の SongDatabaseService fake（呼び出し記録と結果の注入ができる）。
-class _FakeSongDatabaseService implements SongDatabaseService {
+class _FakeSongDatabaseService extends SongDatabaseService {
   _FakeSongDatabaseService({
     this.storedUrl = '',
     this.updateResult = const SongDbUpdateResult(
@@ -103,7 +104,11 @@ class _FakeSongDatabaseService implements SongDatabaseService {
   }
 
   @override
-  Future<SongImportResult> importAdditionalJson(String sourceFilePath) async {
+  Future<SongImportResult> importAdditionalJson(
+    Uint8List bytes, {
+    required String fileName,
+    int? declaredLength,
+  }) async {
     importCallCount++;
     final SongImportResult result = importResult;
     status = SongDatabaseStatus(
@@ -120,7 +125,7 @@ class _FakeSongDatabaseService implements SongDatabaseService {
         at: operationAt,
         message: result.success ? null : result.message,
         songCount: result.songCount,
-        sourceFileName: _baseName(sourceFilePath),
+        sourceFileName: fileName,
       ),
     );
     return result;
@@ -162,17 +167,18 @@ class _FakeSongDatabaseService implements SongDatabaseService {
     }
   }
 
-  static String _baseName(String path) => path.split(RegExp(r'[\\/]')).last;
 }
 
 void main() {
   Future<void> pumpSection(
     WidgetTester tester,
     _FakeSongDatabaseService service, {
-    Future<String?> Function()? picker,
+    Future<PickedFile?> Function()? picker,
     int? seedCount,
     int? totalCount,
-    VoidCallback? onDictionaryChanged,
+    Future<void> Function()? onDictionaryChanged,
+    bool canUpdateFromUrl = true,
+    bool canImportJson = true,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -183,6 +189,8 @@ void main() {
             seedSongCount: seedCount == null ? null : () async => seedCount,
             totalSongCount: totalCount == null ? null : () async => totalCount,
             onDictionaryChanged: onDictionaryChanged,
+            canUpdateFromUrl: canUpdateFromUrl,
+            canImportJson: canImportJson,
           ),
         ),
       ),
@@ -306,8 +314,8 @@ void main() {
     await pumpSection(
       tester,
       service,
-      picker: () async => '/cache/picked/additional.json',
-      onDictionaryChanged: () => notifyCount++,
+      picker: () async => PickedFile(name: 'additional.json', bytes: Uint8List(4)),
+      onDictionaryChanged: () async => notifyCount++,
     );
 
     await tester.tap(find.byKey(const ValueKey('song-db-import-button')));
@@ -332,7 +340,7 @@ void main() {
     await pumpSection(
       tester,
       service,
-      picker: () async => '/cache/broken.json',
+      picker: () async => PickedFile(name: 'broken.json', bytes: Uint8List(4)),
     );
 
     await tester.tap(find.byKey(const ValueKey('song-db-import-button')));
@@ -444,7 +452,7 @@ void main() {
     await pumpSection(
       tester,
       service,
-      onDictionaryChanged: () => notifyCount++,
+      onDictionaryChanged: () async => notifyCount++,
     );
 
     await tester.tap(find.byKey(const ValueKey('song-db-update-button')));
@@ -465,13 +473,55 @@ void main() {
     await pumpSection(
       tester,
       service,
-      onDictionaryChanged: () => notifyCount++,
+      onDictionaryChanged: () async => notifyCount++,
     );
 
     await tester.tap(find.byKey(const ValueKey('song-db-update-button')));
     await tester.pumpAndSettle();
 
     expect(notifyCount, 0);
+  });
+
+  testWidgets('canUpdateFromUrl=false, canImportJson=true: URL 項と更新ボタンは無く、注記＋取り込みボタンを表示する', (tester) async {
+    final _FakeSongDatabaseService service = _FakeSongDatabaseService();
+    await pumpSection(
+      tester,
+      service,
+      canUpdateFromUrl: false,
+      canImportJson: true,
+    );
+
+    expect(find.byKey(const ValueKey('song-db-url-field')), findsNothing);
+    expect(find.byKey(const ValueKey('song-db-update-button')), findsNothing);
+    expect(find.byKey(const ValueKey('song-db-import-button')), findsOneWidget);
+    expect(
+      find.text(
+        'ブラウザ版では配信 URL からの更新はできません。JSON ファイルから追加できます。',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('必要な項目は id と title だけです。'), findsOneWidget);
+  });
+
+  testWidgets('canImportJson=false: 追加DB取り込みボタンは無く、URL 項＋更新ボタンは残る', (tester) async {
+    final _FakeSongDatabaseService service = _FakeSongDatabaseService();
+    await pumpSection(
+      tester,
+      service,
+      canUpdateFromUrl: true,
+      canImportJson: false,
+    );
+
+    expect(find.byKey(const ValueKey('song-db-url-field')), findsOneWidget);
+    expect(find.byKey(const ValueKey('song-db-update-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('song-db-import-button')), findsNothing);
+    expect(
+      find.text(
+        'ブラウザ版では配信 URL からの更新はできません。JSON ファイルから追加できます。',
+      ),
+      findsNothing,
+    );
+    expect(find.text('必要な項目は id と title だけです。'), findsNothing);
   });
 
   group('SongDbTotalCountSubtitle', () {

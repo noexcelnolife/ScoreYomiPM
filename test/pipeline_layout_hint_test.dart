@@ -17,6 +17,7 @@
 //   arcadeResultFrame→acV1。hint が期待レイアウトと異なるとき true。
 //   hint 未指定時は常に false（共有インテント経由 = 現行挙動完全不変・裁定 A）。
 import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -36,10 +37,10 @@ import 'support/image_fixture_skip.dart';
 /// 渡されたファイル（full-page 画像と領域クロップの両方）を実デコードし、
 /// 実寸法を返す。要素は空でよい（本テストの検証対象は layoutKind と不一致
 /// フラグのみ・ML Kit 代替）。
-class _SizeAwareFakeEngine implements OcrEngine {
+class _SizeAwareFakeEngine extends OcrEngine {
   @override
-  Future<OcrPageResult> recognize(File imageFile) async {
-    final bytes = await imageFile.readAsBytes();
+  Future<OcrPageResult> recognize(Uint8List encodedImageBytes) async {
+    final bytes = encodedImageBytes;
     final image = img.decodeImage(bytes);
     return OcrPageResult(
       elements: const [],
@@ -53,13 +54,13 @@ class _SizeAwareFakeEngine implements OcrEngine {
 
   @override
   Future<OcrPageResult> recognizeRegion(
-    File imageFile,
+    Uint8List encodedImageBytes,
     ui.Rect region, {
     required OcrScript script,
     double pixelScale = 1.0,
     bool contrastRetry = false,
   }) async {
-    final bytes = await imageFile.readAsBytes();
+    final bytes = encodedImageBytes;
     final image = img.decodeImage(bytes);
     return OcrPageResult(
       elements: const [],
@@ -98,8 +99,7 @@ void main() {
       );
 
       // Act
-      final context = await pipeline.run(
-        file,
+      final context = await pipeline.run(file.readAsBytesSync(),
         layoutHint: InputLayoutHint.acV1,
       );
 
@@ -116,8 +116,7 @@ void main() {
       final file = File('testimage/AC-HC-photo/HE8eMwTb0AAwJOV.jpg');
 
       // Act
-      final context = await pipeline.run(
-        file,
+      final context = await pipeline.run(file.readAsBytesSync(),
         layoutHint: InputLayoutHint.hcV1,
       );
 
@@ -136,8 +135,7 @@ void main() {
       );
 
       // Act
-      final context = await pipeline.run(
-        file,
+      final context = await pipeline.run(file.readAsBytesSync(),
         layoutHint: InputLayoutHint.hcV1,
       );
 
@@ -154,8 +152,7 @@ void main() {
       final file = File('testimage/AC-HC-photo/HE8eMwTb0AAwJOV.jpg');
 
       // Act
-      final context = await pipeline.run(
-        file,
+      final context = await pipeline.run(file.readAsBytesSync(),
         layoutHint: InputLayoutHint.acV1,
       );
 
@@ -172,7 +169,7 @@ void main() {
       final file = File('testimage/AC-HC-photo/HE8eMwTb0AAwJOV.jpg');
 
       // Act
-      final context = await pipeline.run(file);
+      final context = await pipeline.run(file.readAsBytesSync());
 
       // Assert（hint 未指定は分類由来のレイアウト・フラグは立たない）
       expect(context.layoutHint, isNull);
@@ -191,7 +188,7 @@ void main() {
         );
 
         // Act
-        final context = await pipeline.run(file);
+        final context = await pipeline.run(file.readAsBytesSync());
 
         // Assert
         expect(context.layoutHint, isNull);
@@ -207,8 +204,7 @@ void main() {
       final file = File('testimage/playshare/Screenshot_20261122-124336.png');
 
       // Act
-      final context = await pipeline.run(
-        file,
+      final context = await pipeline.run(file.readAsBytesSync(),
         layoutHint: InputLayoutHint.hcV1,
       );
 
