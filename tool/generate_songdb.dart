@@ -2,7 +2,7 @@
 ///
 /// H☆C!! 旧曲リスト/新曲リストを取得し、
 /// wiki_sections.extractTables → SongDbBuilder.build() で SongEntry 互換 JSON を
-/// 配信 DB 第1版 `db/popn_hc_main_v1.json` として書き出す（dbVersion 1）。
+/// 配信 DB 第1版 `db/popn_hc_main_v1.json` として書き出す（dbVersion 2）。
 ///
 /// 実行方法（リポジトリルートで）:
 ///   dart run tool/generate_songdb.dart            # cache-first（tool/data/ にキャッシュがあれば使用）
@@ -197,7 +197,11 @@ Future<void> main(List<String> args) async {
 
     final output = <String, Object?>{
       'schemaVersion': 1,
-      'dbVersion': 1,
+      // WHY(2 に上げるか・DUP-4): SongDatabaseService は
+      // localDbVersion >= serverDbVersion のとき保存をスキップする。1 のままだと
+      // 既に 1 を取り込んだ端末が新しい DB を受け取らず、セクション跨ぎの同名異曲
+      // 5 曲が永久に増えない。封筒の形（schemaVersion）は変えていないので 1 のまま。
+      'dbVersion': 2,
       'updatedAt': DateTime.now().toUtc().toIso8601String(),
       // WHY: ユーザー指示（2026-11-25）により sourceType は wikiHC。取得元を表す値に
       //   サイト名と機種名の綴りを残さない（旧値はこの 1 語で、すでに置き換え済み）。

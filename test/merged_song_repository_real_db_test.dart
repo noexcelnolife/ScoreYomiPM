@@ -45,12 +45,15 @@ void main() {
   );
 
   test('実データの全行がマージ後も残る', () {
-    expect(entries.length, equals(2100));
-    expect(merged.length, equals(2100));
+    // WHY(2106 か・DUP-4): 旧 DB は 2100 行。セクション跨ぎの同名異曲 5 行を
+    // 保持するようになり +5、さらに 2026-11-28 の再生成時に Wiki 側で
+    // 「滲 ever since that moment」が増えて +1。2100 + 5 + 1 = 2106。
+    expect(entries.length, equals(2106));
+    expect(merged.length, equals(2106));
     expect(merged.allSongs.length, equals(entries.length));
   });
 
-  test('同名異曲 14 群は全行残り、照合は id 最小の行を返す', () {
+  test('同名異曲 17 群は全行残り、照合は id 最小の行を返す', () {
     final rowsByKey = <String, List<SongEntry>>{};
     for (final entry in entries) {
       (rowsByKey[entry.normalizedKey] ??= <SongEntry>[]).add(entry);
@@ -58,7 +61,10 @@ void main() {
     final duplicateKeys =
         rowsByKey.entries.where((e) => e.value.length > 1).toList();
 
-    expect(duplicateKeys.length, equals(14), reason: '実データの同名異曲は 14 群');
+    // WHY(17 群か・DUP-4): 同名異曲の「群」の数。行数ではない（重複行は 19）。
+    // 旧 14 群 + セクション跨ぎ 3 群（赤いリンゴ / cat's scat / 僕の飛行機）で 17。
+    // homesickpt.2&3 と h@ppychoice は旧 DB でも 2 行あったため群数は増えない。
+    expect(duplicateKeys.length, equals(17), reason: '実データの同名異曲は 17 群');
 
     for (final group in duplicateKeys) {
       final sortedIds = group.value.map((e) => e.id).toList()..sort();

@@ -1,6 +1,6 @@
 // 実データ（db/popn_hc_main_v1.json）に対する同名異曲の曲名検索（DUP-2・01a22277）。
 //
-// WHY(実 DB で見るか): 同名異曲 14 群は実データにしか現れない。フェイクの辞書では
+// WHY(実 DB で見るか): 同名異曲 17 群は実データにしか現れない。フェイクの辞書では
 // 「畳まない」ことしか示せず、実際に 2 行返るかは分からない。ここでは検索の入口
 // （LiveSongTitleSearch.searchWide）から実際に 2 行出ることを確かめる。
 //
@@ -53,23 +53,35 @@ void main() {
     return rows;
   }
 
-  /// 代表 3 群で「2 行返り、version で見分けられる」ことを確かめる。
-  Future<void> verifyGroup(String title) async {
+  /// 代表群で「同名異曲が全行返り、version で見分けられる」ことを確かめる。
+  ///
+  /// WHY(期待行数を引数にするか・DUP-4): Homesick Pt.2&3 はセクション跨ぎの
+  /// 同名異曲（AC 通常 / AC LONG / 新曲リスト）を保持するようになり 2 行から
+  /// 3 行へ増えた。固定値 2 のままだと DUP-4 の意図した増加で落ちる。
+  Future<void> verifyGroup(String title, {int expectedRows = 2}) async {
     final List<SongEntry> results = await search.searchWide(title);
     final List<SongEntry> rows = sameTitleRows(title, results);
 
     // 畳んでいた頃はここが 1 行だった（DUP-2 の症状そのもの）。
-    expect(rows, hasLength(2), reason: '$title は同名異曲 2 行のはず');
-    expect(rows[0].id, isNot(rows[1].id));
+    expect(
+      rows,
+      hasLength(expectedRows),
+      reason: '$title は同名異曲 $expectedRows 行のはず',
+    );
+    expect(
+      rows.map((SongEntry song) => song.id).toSet(),
+      hasLength(expectedRows),
+      reason: '$title の id が重複している',
+    );
     // 見分けの手掛かり: version とレベルが違う。
     expect(
-      <String?>{rows[0].version, rows[1].version},
-      hasLength(2),
+      rows.map((SongEntry song) => song.version).toSet(),
+      hasLength(expectedRows),
       reason: '$title は version が異なるはず',
     );
     expect(
-      rows[0].levels['EX'],
-      isNot(rows[1].levels['EX']),
+      rows.map((SongEntry song) => song.levels['EX']).toSet(),
+      hasLength(expectedRows),
       reason: '$title は EX レベルが異なるはず',
     );
   }
@@ -82,11 +94,14 @@ void main() {
     await verifyGroup('Denpasar');
   });
 
-  test('Homesick Pt.2&3 は 2 行返り、version で見分けられる', () async {
-    await verifyGroup('Homesick Pt.2&3');
+  // WHY(3 行か・DUP-4): AC 通常 / AC LONG / 新曲リスト（High☆Cheers!!）の 3 行。
+  test('Homesick Pt.2&3 は 3 行返り、version で見分けられる', () async {
+    await verifyGroup('Homesick Pt.2&3', expectedRows: 3);
   });
 
-  test('14 群すべてで 2 行返る（畳み込みの再発検出）', () async {
+  // WHY(17 群か・DUP-4): 旧 14 群 + セクション跨ぎ 3 群（赤いリンゴ / cat's scat /
+  // 僕の飛行機）。重複「行」は 19 行（群ではない）。
+  test('17 群すべてで全行返る（畳み込みの再発検出）', () async {
     final Map<String, List<SongEntry>> groups = <String, List<SongEntry>>{};
     for (final SongEntry song in entries) {
       groups.putIfAbsent(song.normalizedKey, () => <SongEntry>[]).add(song);
@@ -95,7 +110,7 @@ void main() {
         .where((List<SongEntry> rows) => rows.length > 1)
         .map((List<SongEntry> rows) => rows.first.title)
         .toList();
-    expect(duplicatedTitles, hasLength(14));
+    expect(duplicatedTitles, hasLength(17));
 
     for (final String title in duplicatedTitles) {
       final List<SongEntry> results = await search.searchWide(title);

@@ -6,8 +6,11 @@
 /// - id は内容派生の決定的 ID: `hc-<section>-<sha1(normalizedKey) 先頭 10 桁>`
 /// - normalizedKey は lib/ocr/song_title_normalizer.dart の normalizeSongTitle(title)
 ///   （同一関数・手打ち禁止。test/seed_data_consistency_test.dart と同一規約）
-/// - セクション間同名は AC > CS > ee'MALL 優先で集約、新曲リスト側同名行は旧曲側へ集約
-/// - normalizedKey 重複はハードゲート（[SongDbBuildException] → exit 非ゼロ）
+/// - セクション間同名は **内容が同一のときだけ** AC > CS > ee'MALL 優先で集約する。
+///   内容（genre/artist/BPM/character/levels）が違えば同名異曲とみなし、id の派生種
+///   だけ変えて別エントリに保持する（新曲リスト側の同名行も同じ規則）
+/// - normalizedKey の重複は異常ではない。同名異曲として `[STAT] variants=` に件数を出す。
+///   ハードゲートは **id の重複のみ**（[SongDbBuildException] → exit 非ゼロ）
 /// - 消滅曲（灰 #ddd）と旧曲譜面追加行（紫 #EEE7FF）は除外・ログ
 library;
 
@@ -141,11 +144,6 @@ class SongDbBuilder {
   final List<Map<String, Object?>> _entries = <Map<String, Object?>>[];
   final Map<String, int> _variantCounts = <String, int>{};
 
-  /// new-main（新曲リスト本体）で作成されたエントリの normalizedKey。
-  ///
-  /// WHY: ノーツ表の適用範囲を新曲に限定するための目印（_applyNotes の WHY 参照）。
-  final Set<String> _newMainKeys = <String>{};
-
   /// 全セクションを処理してエントリ配列（normalizedKey 昇順）を返す。
   List<Map<String, Object?>> build() {
     for (final key in const <String>['ac', 'cs', 'ee', 'new-main']) {
@@ -218,7 +216,11 @@ class SongDbBuilder {
   void _processSongTable(WikiTable table) {
     final section = table.sectionKey!;
     final width = expectedWidths[section]!;
-    var version = section == 'new-main' ? 'HC' : '';
+    // WHY(公式表記をそのまま出すか・DUP-4): 以前はここで 'HC' と略していた。生成後に
+    // 手で 'High☆Cheers!!' へ置換していたため、tool/songdb_manifest.json の
+    // byteCount/sha256 が実ファイルと恒久的に食い違い続けた（実測 -14 B）。
+    // 検索結果の副題では他の版名（pop'nmusicpeace 等）と横並びになるので、略称だけが浮く。
+    var version = section == 'new-main' ? 'High☆Cheers!!' : '';
     final seen = <String>{};
     var entryCount = 0;
     for (var i = 0; i < table.rawRows.length; i++) {
@@ -241,41 +243,81 @@ class SongDbBuilder {
       if (entry == null) {
         continue;
       }
-      final key = entry['normalizedKey']! as String;
-      if (seen.contains(key)) {
-        // WHY: 同一セクション内の同曲名はまず「実在の同名異曲」か「同一内容の重複行」
-        // かを判別する（例: une fille dans la pluie はフレンチポップ/フレンチポップJ の
-        // 別譜面・別キャラ行が実在、2026-11-22 確認）。同一内容なら破棄しても欠落に
-        // ならない。別内容なら id の派生種だけ変えて別エントリとして保持する。
-        // normalizedKey は seed 契約どおり normalizeSongTitle(title) のまま。
-        // 判定順序: 同セクション重複は _byKey 判定より先（_byKey に同一セクションの
-        // 先頭行が既に登録されており、後発判定だと同名異曲が集約 SKIP に飲まれる）。
-        if (_isSameSongContent(key, entry)) {
-          log.add('[SKIP] 重複行(同一内容): $key（${entry['genre']}）');
-          continue;
-        }
-        final n = (_variantCounts[key] ?? 1) + 1;
-        _variantCounts[key] = n;
-        final idCode = section == 'new-main' ? 'new' : section;
-        entry['id'] =
-            'hc-$idCode-${sha1Prefix('$key|${entry['genre']}|${entry['artist'] ?? ''}|$n')}';
-        log.add('[WARN] 同名異曲: $key（genre=${entry['genre']}）→ #$n として別エントリ保持');
-        entryCount++;
-      } else if (_byKey.containsKey(key)) {
-        // 集約(既存優先): AC>CS>ee>new-main の優先で先勝ち（設計レポート §5）。
-        log.add('[SKIP] 集約(既存優先): $key（${entry['version']} 側行を破棄）');
-        continue;
-      } else {
-        seen.add(key);
+      if (_registerEntry(section, entry, seen)) {
         entryCount++;
       }
-      if (section == 'new-main') {
-        _newMainKeys.add(key);
-      }
-      _byKey[key] = entry;
-      _entries.add(entry);
     }
     log.add('[STAT] section=$section entries=$entryCount');
+  }
+
+  /// 1 件のエントリを重複判定つきで登録する。登録したら true、破棄したら false。
+  ///
+  /// WHY(判定を切り出すか・DUP-4): 重複の種類が 3 つになった（同一セクション内の
+  /// 同一内容／セクション跨ぎの同一内容／同名異曲）。ループに残すと
+  /// [_processSongTable] が 50 行を大きく超え、どの分岐が何を捨てるのか読めなくなる。
+  bool _registerEntry(
+    String section,
+    Map<String, Object?> entry,
+    Set<String> seen,
+  ) {
+    final key = entry['normalizedKey']! as String;
+    if (seen.contains(key)) {
+      // WHY: 同一セクション内の同曲名はまず「実在の同名異曲」か「同一内容の重複行」
+      // かを判別する（例: une fille dans la pluie はフレンチポップ/フレンチポップJ の
+      // 別譜面・別キャラ行が実在、2026-11-22 確認）。同一内容なら破棄しても欠落に
+      // ならない。別内容なら id の派生種だけ変えて別エントリとして保持する。
+      // normalizedKey は seed 契約どおり normalizeSongTitle(title) のまま。
+      // 判定順序: 同セクション重複は _byKey 判定より先（_byKey に同一セクションの
+      // 先頭行が既に登録されており、後発判定だと同名異曲が集約 SKIP に飲まれる）。
+      if (_isSameSongContent(key, entry)) {
+        log.add('[SKIP] 重複行(同一内容): $key（${entry['genre']}）');
+        return false;
+      }
+      return _addVariant(section, key, entry, '同名異曲');
+    }
+    if (!_byKey.containsKey(key)) {
+      seen.add(key);
+      _byKey[key] = entry;
+      _entries.add(entry);
+      return true;
+    }
+    // WHY(内容比較を挟むか・DUP-4): 以前はセクションを跨いだ同名行を内容比較なしで
+    // 破棄していた（AC > CS > ee'MALL > 新曲リストの先勝ち、設計レポート §5）。
+    // その前提「セクション間同名＝同一曲」は実データで崩れている。赤いリンゴ /
+    // cat's scat / Homesick Pt.2&3 / 僕の飛行機 / H@ppy Choice の 5 曲は、アーティスト
+    // もレベル構成も別の同名異曲で、無条件に捨てると 5 行が恒久的に欠落する。
+    // 同一内容のときだけ破棄する。
+    if (_isSameSongContent(key, entry)) {
+      log.add('[SKIP] 集約(同一内容): $key（${entry['version']} 側行を破棄）');
+      return false;
+    }
+    // 以降このキーの同セクション行は「同一セクション内」の判定へ回す（意味の取り違え防止）。
+    seen.add(key);
+    return _addVariant(section, key, entry, '同名異曲(セクション跨ぎ)');
+  }
+
+  /// 同名異曲を別エントリとして登録し、id の派生種 #n を進めて一意化する。
+  ///
+  /// WHY(メソッドに切り出すか・DUP-4): 同一セクション内の重複行と、セクションを
+  /// 跨いだ同名異曲の両方から呼ぶ。同じ 5 行を 2 箇所に写すと、片方だけ直して
+  /// 取りこぼす。
+  bool _addVariant(
+    String section,
+    String key,
+    Map<String, Object?> entry,
+    String reason,
+  ) {
+    final n = (_variantCounts[key] ?? 1) + 1;
+    _variantCounts[key] = n;
+    final idCode = section == 'new-main' ? 'new' : section;
+    entry['id'] =
+        'hc-$idCode-${sha1Prefix('$key|${entry['genre']}|${entry['artist'] ?? ''}|$n')}';
+    log.add('[WARN] $reason: $key（genre=${entry['genre']}）→ #$n として別エントリ保持');
+    // WHY(_byKey を更新しないか): _byKey は「キー毎に先勝ち 1 件」を持つ集約表で、
+    // 参照は containsKey だけ（_byKey.values は使わない）。変種で上書きすると
+    // 「集約の代表」が変わったように読めて誤解を招く。
+    _entries.add(entry);
+    return true;
   }
 
   /// 既出エントリと同一内容（genre/artist/BPM/levels/longVersionLevels/character 全一致）
@@ -434,10 +476,10 @@ class SongDbBuilder {
     }
     var applied = 0;
     var skipped = 0;
-    // WHY: _newMainKeys は new-main 表由来の正規化キー集合。ノーツ表側の全角記号
-    // 表記差（ビビッド ☆＋＊。対 ビビッド ☆+*。）を吸収するため、両側を折りたたんで
-    // 比較する。
-    final foldedNewMainKeys = _newMainKeys.map(foldFullWidthAscii).toSet();
+    // WHY(両側を折りたたんで比較するか): ノーツ表側の全角記号表記差
+    // （ビビッド ☆＋＊。対 ビビッド ☆+*。）を吸収するための正規化。適用先の判定は
+    // [_isNewMainEntry] がエントリ単位で行う（旧曲側の同名行にカバー版のノーツ数を
+    // 付ける事故を防ぐ。下の WHY 参照）。
     for (var i = 0; i < table.rawRows.length; i++) {
       final raw = table.rawRows[i];
       final grid = table.grid[i];
@@ -466,7 +508,7 @@ class SongDbBuilder {
       final entry = _entries.where((e) {
         final ek = e['normalizedKey']! as String;
         final folded = foldFullWidthAscii(ek);
-        return folded == joinKey && foldedNewMainKeys.contains(folded);
+        return folded == joinKey && _isNewMainEntry(e);
       }).toList();
       if (counts.isEmpty || entry.isEmpty) {
         skipped++;
@@ -482,6 +524,17 @@ class SongDbBuilder {
     }
     log.add('[STAT] noteCounts applied=$applied skipped=$skipped');
   }
+
+  /// new-main（新曲リスト本体）由来のエントリか。id の派生種で判定する。
+  ///
+  /// WHY(正規化キーの集合ではなく id で見るか・DUP-4): 以前は new-main 表で作った
+  /// 正規化キーの集合（`_newMainKeys`）を持ち、キー単位で適用先を決めていた。
+  /// セクション跨ぎの同名異曲を保持するようになると、同じキーに旧曲側の行とカバー版
+  /// （new-main）の行が同居する。キー単位では旧曲側の行にもカバー版のノーツ数が付く
+  /// （実機確認 2026-11-22 の再発）。id の派生種は生成元セクションを表すので、
+  /// エントリ単位なら正しく分けられる。
+  static bool _isNewMainEntry(Map<String, Object?> entry) =>
+      (entry['id']! as String).startsWith('hc-new-');
 
   /// 結果全体の整合検証。id 重複はハードゲート、同名異曲は統計、その他は警告。
   void _validateResult(List<Map<String, Object?>> songs) {

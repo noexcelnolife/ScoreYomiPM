@@ -51,9 +51,13 @@ void main() {
     },
   );
 
-  test('schemaVersion は 1、dbVersion は 1', () {
+  // WHY(dbVersion を 2 にするか・DUP-4): SongDatabaseService は
+  // localDbVersion >= serverDbVersion なら保存をスキップする。1 のままだと 1 を
+  // 取り込み済みの端末が新しい DB を受け取らない。封筒の形は変えていないので
+  // schemaVersion は 1 のまま。
+  test('schemaVersion は 1、dbVersion は 2', () {
     expect(json['schemaVersion'], 1);
-    expect(json['dbVersion'], 1);
+    expect(json['dbVersion'], 2);
   });
 
   test('sourceType は wikiHC', () {
@@ -70,7 +74,7 @@ void main() {
     expect(
       songs.length,
       greaterThanOrEqualTo(2000),
-      reason: '旧曲+新曲の実測 2100 曲規模。大幅に減っていたら収集漏れ',
+      reason: '旧曲+新曲の実測 2106 曲規模。大幅に減っていたら収集漏れ',
     );
   });
 
