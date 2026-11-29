@@ -599,8 +599,9 @@ void main() {
     // タップにする（実機 ≈829dp では全体が収まっており本番挙動に影響なし）。
     Future<void> pumpAllEmpty(
       WidgetTester tester,
-      FakePlayRecordRepository repository,
-    ) async {
+      FakePlayRecordRepository repository, {
+      String? existingRecordId,
+    }) async {
       tester.view.physicalSize = const Size(1080, 1800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -613,6 +614,7 @@ void main() {
               numericFields: const <NumericFieldKind, ExtractedField>{},
               sourceElementCount: 0,
             ),
+            existingRecordId: existingRecordId,
             playRecordRepository: repository,
           ),
         ),
@@ -680,6 +682,36 @@ void main() {
       expect(repository.createdDrafts.single.songName, isEmpty);
       expect(repository.createdDrafts.single.score, '98108');
       expect(repository.createdDrafts.single.status, PlayRecordStatus.pending);
+    });
+
+    // INTAKE-SAVE: 取り込み時に作った未確定レコードを更新する経路では、全項目
+    // 空が通常経路になるため確認ダイアログを挟まない（行が増えないので量産の
+    // 懸念が無い）。画像が消えないことも合わせて固定する。
+    testWidgets('existingRecordId ありの全項目空保存はダイアログを出さず update する', (
+      WidgetTester tester,
+    ) async {
+      final FakePlayRecordRepository repository = FakePlayRecordRepository();
+      repository.store['rec-intake'] = PlayRecordDraft(
+        songName: null,
+        status: PlayRecordStatus.pending,
+        source: PlayRecordSource.playshare,
+      ).toPlayRecord(id: 'rec-intake', resultImagePath: 'intake.png');
+      await pumpAllEmpty(tester, repository, existingRecordId: 'rec-intake');
+
+      await tester.tap(
+        find.byKey(const ValueKey<String>('save-record-button')),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('画像だけを未確定レコードとして保存しますか？'), findsNothing);
+      expect(repository.createdDrafts, isEmpty);
+      expect(repository.updatedRecords, hasLength(1));
+      // 行は増えず、事前保存した画像パスが維持される。
+      expect(repository.store, hasLength(1));
+      expect(
+        repository.store['rec-intake']!.resultImagePath,
+        'intake.png',
+      );
     });
   });
 

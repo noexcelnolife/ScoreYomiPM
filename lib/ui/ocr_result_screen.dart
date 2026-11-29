@@ -908,7 +908,12 @@ class _OcrResultScreenState extends State<OcrResultScreen> {
     if (repository == null || _isSaving) {
       return;
     }
-    if (_isAllFieldsEmpty()) {
+    // WHY(existingRecordId があるときダイアログを出さないか・INTAKE-SAVE):
+    // このガードの目的は「全項目空の保存で pending が量産される」ことの防止で、
+    // 対象は**新規作成のみ**。update は行を増やさないので量産は起きない。一方、
+    // 取り込み時に pending を先に作る新フローでは「OCR が何も取れず全項目空」が
+    // 通常経路になるため、毎回確認を挟むのは摩擦にしかならない。
+    if (_isAllFieldsEmpty() && widget.existingRecordId == null) {
       final bool confirmed = await _confirmEmptySave();
       if (!confirmed || !mounted) {
         return;
