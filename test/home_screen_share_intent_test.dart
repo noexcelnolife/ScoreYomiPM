@@ -165,7 +165,7 @@ void main() {
     expect(find.byType(OcrResultScreen), findsOneWidget);
   });
 
-  testWidgets('温起動: OCR 失敗 → 未確定レコード自動保存（FR-4）＋エラー表示・遷移しない', (
+  testWidgets('温起動: OCR 失敗 → 事前保存済みの未確定レコードが残り・エラー表示・遷移しない', (
     WidgetTester tester,
   ) async {
     final File sharedImage = createTestImageFile();
@@ -185,16 +185,19 @@ void main() {
 
     receiver.streamController.add(sharedImage.path);
     await tester.pump();
-    // WHY(実 I/O を回すか): OCR 失敗時の未確定レコード保存は原画像の
-    // readAsBytes を伴い、これは実 I/O。FakeAsync の下では完了しないため、
-    // 実時間を進めないと保存が起きないまま検証してしまう。
+    // WHY(実 I/O を回すか): capForOcr のデコードと未確定レコードの保存は実
+    // I/O。FakeAsync の下では完了しないため、実時間を進めないと保存が起きない
+    // まま検証してしまう。
     await pumpThroughRealIo(tester);
-    // 自動保存される（プレーシェアは一度きりの情報源のため）。
+    // INTAKE-SAVE: 共有インテント経路でも OCR の前に 1 行だけ保存される。
     expect(repository.createdDrafts, hasLength(1));
     expect(repository.createdDrafts.single.status, PlayRecordStatus.pending);
     expect(repository.createdDrafts.single.songName, isNull);
     expect(repository.createdDrafts.single.source, PlayRecordSource.playshare);
-    expect(find.textContaining('OCRに失敗したため未確定レコードとして保存しました'), findsOneWidget);
+    expect(
+      find.textContaining('未確定レコードとして保存済みです'),
+      findsOneWidget,
+    );
     // OCR 失敗時は確認・編集画面へ遷移しない。
     expect(find.byType(OcrResultScreen), findsNothing);
   });

@@ -1,8 +1,8 @@
-// HomeScreen（FR-4: OCR 失敗時の未確定レコード自動保存・履歴導線）のテスト。
+// HomeScreen（未確定レコードの事前保存・履歴導線）のテスト。
 //
 // 検証対象:
-// (a) OcrEngineException 時に画像だけの未確定レコードが自動保存される
-// (b) 自動保存時に SnackBar でユーザーへ通知される
+// (a) 取り込み時に未確定レコードが OCR より先に保存される（INTAKE-SAVE）
+// (b) OCR 失敗時は「事前保存済み」をエラーカードで知らせる（INTAKE-SAVE）
 // (c) 履歴アイコンから未確定レコード一覧へ遷移できる
 // (d) OCR 成功で編集画面から戻ったとき、プレビューはクリアされる（v2 UX 改修1）
 // (e) OCR run をまたぐライブ辞書キャッシュは各 run で再構築される（v2 UX #13 フォローアップ）
@@ -124,7 +124,7 @@ void main() {
   // WHY は test/root_bundle_warmup.dart を参照（複数ファイルで共有する）。
   setUpAll(warmRootBundleAssets);
 
-  testWidgets('OCR 失敗時、画像だけの未確定レコードが自動保存され SnackBar が出る', (
+  testWidgets('OCR 失敗時、事前保存した未確定レコードが残り保存済みの文言が出る', (
     WidgetTester tester,
   ) async {
     createTestImageFile();
@@ -147,11 +147,16 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('HC プレーシェア'));
     await tester.pump();
-    // WHY(実 I/O を待つか): 失敗時は原画像を読み出して未確定レコードとして
-    // 保存する。FakeAsync 下ではその読み出しが完了しないため、実時間を進める。
+    // WHY(実 I/O を待つか): capForOcr（デコード）と未確定レコードの保存は実
+    // I/O。FakeAsync 下では完了しないため、実時間を進める。
     await pumpThroughRealIo(tester);
 
-    expect(find.textContaining('OCRに失敗したため未確定レコードとして保存しました'), findsOneWidget);
+    // INTAKE-SAVE: 保存は OCR の前に済んでいる。失敗時は保存済みである旨を
+    // エラーカードで知らせ、記録一覧からの再 OCR を案内する。
+    expect(
+      find.textContaining('未確定レコードとして保存済みです'),
+      findsOneWidget,
+    );
     expect(repository.createdDrafts, hasLength(1));
     expect(repository.createdDrafts.single.status, PlayRecordStatus.pending);
     expect(repository.createdDrafts.single.songName, isNull);
@@ -446,5 +451,121 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('テスト新曲A'), findsOneWidget);
+  });
+
+  // INTAKE-SAVE: 保存を OCR の前に移した 3 経路の回帰テスト。
+  // 1) 成功時も create は 1 回だけ・その id が結果画面へ渡る
+  // 2) 失敗時も create は 1 回だけ・pending で残る（二重作成の防止）
+  // 3) 事前保存が失敗したら OCR は続行し、結果画面の保存は従来どおり create
+  //
+  // WHY(要素なしの OCR 結果を使うか): ここで見たいのは保存回数と id の受け渡し
+  // だけで、抽出・照合は対象外。要素なしなら照合系の共有キャッシュを触らず、
+  // 先行テストの影響を受けない（(e) の後でも安定する）。
+  testWidgets('INTAKE-SAVE: OCR 成功でも create は 1 回だけ・id が existingRecordId に渡る', (
+    WidgetTester tester,
+  ) async {
+    createTestImageFile();
+    final FakePlayRecordRepository repository = FakePlayRecordRepository();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          ocrEngine: FakeOcrEngine(
+            onRecognize: (_) async => const OcrPageResult.empty(),
+          ),
+          songDatabaseService: _FakeSongDatabaseService(),
+          playRecordRepository: repository,
+          imagePicker: _FakeImagePicker(XFile(createTestImageFile().path)),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('画像を取り込む'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('HC プレーシェア'));
+    await tester.pump();
+    await pumpThroughRealIo(tester);
+
+    expect(find.byType(OcrResultScreen), findsOneWidget);
+    // 事前保存は 1 回だけ。OCR 成功で追加の create は起きない。
+    expect(repository.createdDrafts, hasLength(1));
+    expect(repository.createdDrafts.single.status, PlayRecordStatus.pending);
+    // その id が結果画面へ渡っている（＝保存は update になる）。
+    final OcrResultScreen screen = tester.widget<OcrResultScreen>(
+      find.byType(OcrResultScreen),
+    );
+    expect(screen.existingRecordId, repository.store.keys.single);
+  });
+
+  testWidgets('INTAKE-SAVE: OCR 失敗でも create は 1 回だけ・pending のまま残る', (
+    WidgetTester tester,
+  ) async {
+    createTestImageFile();
+    final FakePlayRecordRepository repository = FakePlayRecordRepository();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          ocrEngine: FakeOcrEngine(onRecognize: _throwOnRecognize),
+          songDatabaseService: _FakeSongDatabaseService(),
+          playRecordRepository: repository,
+          imagePicker: _FakeImagePicker(XFile(createTestImageFile().path)),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('画像を取り込む'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('HC プレーシェア'));
+    await tester.pump();
+    await pumpThroughRealIo(tester);
+
+    // 二重作成の回帰防止: 事前保存 1 回のみ。
+    expect(repository.createdDrafts, hasLength(1));
+    expect(repository.store, hasLength(1));
+    expect(repository.store.values.single.status, PlayRecordStatus.pending);
+    // 事前保存が成功しているので、縮退時専用の文言は出さない。
+    expect(find.textContaining('OCRの実行に失敗しました'), findsNothing);
+    expect(find.byType(OcrResultScreen), findsNothing);
+  });
+
+  testWidgets('INTAKE-SAVE: 事前保存が失敗しても OCR は続行し existingRecordId は null', (
+    WidgetTester tester,
+  ) async {
+    createTestImageFile();
+    final FakePlayRecordRepository repository = FakePlayRecordRepository(
+      failOnCreate: true,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(
+          ocrEngine: FakeOcrEngine(
+            onRecognize: (_) async => const OcrPageResult.empty(),
+          ),
+          songDatabaseService: _FakeSongDatabaseService(),
+          playRecordRepository: repository,
+          imagePicker: _FakeImagePicker(XFile(createTestImageFile().path)),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('画像を取り込む'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('HC プレーシェア'));
+    await tester.pump();
+    await pumpThroughRealIo(tester);
+
+    // 縮退: 保存に失敗しても OCR と遷移は続く。
+    expect(find.byType(OcrResultScreen), findsOneWidget);
+    // 縮退したことは警告で知らせる（OCR は止めない）。
+    expect(find.text('画像を先に保存できませんでした。OCRは続行します'), findsOneWidget);
+    // 保存できていないので id は渡らない（結果画面の保存は従来どおり create）。
+    final OcrResultScreen screen = tester.widget<OcrResultScreen>(
+      find.byType(OcrResultScreen),
+    );
+    expect(screen.existingRecordId, isNull);
+    expect(repository.store, isEmpty);
+    expect(repository.createdDrafts, isEmpty);
   });
 }

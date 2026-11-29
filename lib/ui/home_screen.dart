@@ -393,6 +393,7 @@ class _HomeScreenState extends State<HomeScreen> {
     Uint8List imageBytes, {
     InputLayoutHint? layoutHint,
     String? sourcePath,
+    required bool imageSaved,
   }) async {
     // WHY(#13 フォローアップ・検収裁定 2026-11-23): pipeline 側は毎 run で
     // MergedSongRepository を再構築するため、ライブ検索の辞書キャッシュも
@@ -426,10 +427,16 @@ class _HomeScreenState extends State<HomeScreen> {
         layoutMismatchFlag: context.layoutMismatchFlag,
       );
     } on OcrEngineException catch (error) {
-      // FR-4: OCR 実行系の失敗のみ、画像を失わないよう未確定レコードとして
-      // 自動保存する（設計書 §4 フロー 2）。想定外のエラーは従来どおり
-      // メッセージ表示のみとする。
-      await _savePendingOnFailure(imageBytes);
+      // WHY(ここで保存しないか・INTAKE-SAVE): 未確定レコードは OCR の前に
+      // [_createPendingRecord] で作成済み。ここでも保存すると 1 回の取り込みで
+      // 同じ画像の未確定レコードが 2 行できる。[imageSaved] が false なのは
+      // 事前保存が縮退したときだけなので、そのときだけ従来の文言
+      //（＝画像は残っていない前提）に戻す。
+      if (imageSaved) {
+        return const _OcrRunOutcome.failure(
+          'OCRに失敗しました。未確定レコードとして保存済みです（記録一覧から再OCRできます）',
+        );
+      }
       return _OcrRunOutcome.failure('OCRの実行に失敗しました: ${error.message}');
     } catch (error) {
       // WHY: PoC では想定外の例外も握りつぶさず、エラーカードへ出して
@@ -438,14 +445,19 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  /// OCR 失敗時にプレーシェア画像だけの未確定レコードを自動保存する。
+  /// 取り込んだ画像を未確定レコードとして保存し、その id を返す。
   ///
-  /// WHY: プレーシェア画像は一度きりの情報源で、失敗時に破棄すると手入力の
-  /// 機会を失う。自動保存自体の失敗はログのみに留め、元の OCR 失敗メッセージ
-  /// 表示を優先させる（二重のエラー演出をしない）。
-  Future<void> _savePendingOnFailure(Uint8List imageBytes) async {
+  /// WHY(OCR より先に保存するか・INTAKE-SAVE): OCR は数十秒かかることがあり、
+  /// Web ではその間にタブが落ちる・閉じられることがある。先に保存しておけば
+  /// 画像は残り、記録一覧から再 OCR できる。失敗したときだけ保存する従来の形
+  ///（FR-4）では、OCR 実行中のクラッシュで画像が失われていた。
+  ///
+  /// WHY(失敗しても null を返して続行するか): 保存基盤の一時障害（容量切れ等）
+  /// で取り込み自体が使えなくなるのを避ける。null のときは従来どおり結果画面
+  /// の保存（create）に縮退し、警告だけ出す。
+  Future<String?> _createPendingRecord(Uint8List imageBytes) async {
     try {
-      await widget.playRecordRepository.create(
+      final PlayRecord record = await widget.playRecordRepository.create(
         PlayRecordDraft(
           songName: null,
           status: PlayRecordStatus.pending,
@@ -453,16 +465,17 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         imageBytes,
       );
+      return record.id;
     } catch (error) {
-      developer.log('未確定レコードの自動保存に失敗: $error');
-      return;
+      developer.log('未確定レコードの事前保存に失敗: $error');
+      if (!mounted) {
+        return null;
+      }
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('画像を先に保存できませんでした。OCRは続行します')),
+      );
+      return null;
     }
-    if (!mounted) {
-      return;
-    }
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('OCRに失敗したため未確定レコードとして保存しました')),
-    );
   }
 
   /// 共有インテントで受け取った画像に対して OCR を実行し、結果画面へ遷移する。
@@ -476,6 +489,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// v3（01a20785-a302）: [layoutHint] は種別選択シート経由の呼び出しでのみ
   /// 非 null。共有インテント経由（_handleSharedImage）は null を渡す（裁定 A）。
   /// v5 機能 A: [initialMachine] も種別選択シート経由のみ非 null（裁定 A 踏襲）。
+  /// INTAKE-SAVE: OCR の前に未確定レコードを作る（[_createPendingRecord]）。
+  /// 結果画面にはその id を [OcrResultScreen.existingRecordId] として渡すので、
+  /// 保存は update になり 1 回の取り込みが 1 行に収まる。
   Future<void> _runOcrAndNavigate(
     Uint8List imageBytes, {
     InputLayoutHint? layoutHint,
@@ -502,10 +518,19 @@ class _HomeScreenState extends State<HomeScreen> {
       _phase = _HomePhase.running;
       _errorMessage = null;
     });
+    // WHY(running へ入れてから保存するか・INTAKE-SAVE): 画像の永続化は Web では
+    // IndexedDB への書き込みで時間がかかる。idle のままだと取り込みボタンが
+    // 押せてしまい、同じ画像の未確定レコードが二重にできる。保存 → OCR の順序は
+    // 仕様どおりで、ここで先に 1 行作る。
+    final String? pendingRecordId = await _createPendingRecord(capped);
+    if (!mounted) {
+      return;
+    }
     final _OcrRunOutcome outcome = await _runOcr(
       capped,
       layoutHint: layoutHint,
       sourcePath: sourcePath,
+      imageSaved: pendingRecordId != null,
     );
     if (!mounted) {
       return;
@@ -523,40 +548,67 @@ class _HomeScreenState extends State<HomeScreen> {
       );
     }
     final OcrPageResult? pageResult = outcome.pageResult;
-    if (pageResult != null) {
-      await Navigator.of(context).push(
-        OcrResultScreen.route(
-          // WHY(ここで読まないか): 原画像の読み込みは実 I/O。遷移の直前に
-          // await すると、画面が出るまでディスク待ちになる。読むのは遷移先
-          // （プレビュー表示と保存の直前）に任せ、関数だけ渡す。
-          // 入力はすでにバイト列なので、読み直しではなく同じ値を渡すだけ。
-          loadImageBytes: () async => capped,
-          pageResult: pageResult,
-          extractionResult: outcome.extractionResult,
-          songMatchResult: outcome.songMatchResult,
-          matchedSong: outcome.matchedSong,
-          playRecordRepository: widget.playRecordRepository,
-          initialMachine: initialMachine,
-          onSongTitleSearch: _searchSongTitle,
-          onSongEntryResolve: _resolveSongEntry,
-          onSongSearchWide: _liveSongSearch.searchWide,
-          memoTemplateRepository: widget.memoTemplateRepository,
-        ),
-      );
-      if (!mounted) {
-        return;
-      }
-      // WHY(v2 UX 改修1): プレーシェア画像は 1 回の取り込みで消化される情報源。
-      // 編集を終えて home に戻ったらプレビューをクリアし、次の取り込みを阻害
-      // しない。OCR 失敗などで遷移していない場合（pageResult == null）は
-      // エラーカードと合わせて取り込み直しの文脈として画像を保持する。
-      setState(() {
-        _selectedPreviewBytes = null;
-      });
-      // WHY(v4 案1): 確認・修正画面で保存/未確定保存が行われた可能性がある
-      // ため、ホーム復帰時に最近の記録を更新する。
-      _refreshRecentRecords();
+    if (pageResult == null) {
+      // 早期リターン。遷移しないので、エラーカードと合わせて取り込み直しの
+      // 文脈として画像（_selectedPreviewBytes）を保持する。
+      return;
     }
+    await _openResultScreen(
+      capped: capped,
+      pageResult: pageResult,
+      outcome: outcome,
+      initialMachine: initialMachine,
+      pendingRecordId: pendingRecordId,
+    );
+  }
+
+  /// OCR 成功時の確認・修正画面を開き、戻ったら取り込み文脈を片付ける。
+  ///
+  /// WHY(切り出すか・INTAKE-SAVE): 未確定レコードの事前保存を足したことで
+  /// [_runOcrAndNavigate] が関数長規約（50 行）を超えるため、遷移と後処理だけを
+  /// 分けた。画面へ渡す値は従来と同一で、[pendingRecordId] だけが新しい。
+  Future<void> _openResultScreen({
+    required Uint8List capped,
+    required OcrPageResult pageResult,
+    required _OcrRunOutcome outcome,
+    required String? initialMachine,
+    required String? pendingRecordId,
+  }) async {
+    await Navigator.of(context).push(
+      OcrResultScreen.route(
+        // WHY(ここで読まないか): 原画像の読み込みは実 I/O。遷移の直前に
+        // await すると、画面が出るまでディスク待ちになる。読むのは遷移先
+        // （プレビュー表示と保存の直前）に任せ、関数だけ渡す。
+        // 入力はすでにバイト列なので、読み直しではなく同じ値を渡すだけ。
+        loadImageBytes: () async => capped,
+        pageResult: pageResult,
+        extractionResult: outcome.extractionResult,
+        songMatchResult: outcome.songMatchResult,
+        matchedSong: outcome.matchedSong,
+        // WHY(事前保存した id を渡すか・INTAKE-SAVE): 結果画面の保存は
+        // existingRecordId があれば update になる。事前保存した 1 行を更新する
+        // ことで 1 回の取り込みが 1 行に収まる（create 固定だと 2 行できる）。
+        existingRecordId: pendingRecordId,
+        playRecordRepository: widget.playRecordRepository,
+        initialMachine: initialMachine,
+        onSongTitleSearch: _searchSongTitle,
+        onSongEntryResolve: _resolveSongEntry,
+        onSongSearchWide: _liveSongSearch.searchWide,
+        memoTemplateRepository: widget.memoTemplateRepository,
+      ),
+    );
+    if (!mounted) {
+      return;
+    }
+    // WHY(v2 UX 改修1): プレーシェア画像は 1 回の取り込みで消化される情報源。
+    // 編集を終えて home に戻ったらプレビューをクリアし、次の取り込みを阻害
+    // しない。
+    setState(() {
+      _selectedPreviewBytes = null;
+    });
+    // WHY(v4 案1): 確認・修正画面で保存/未確定保存が行われた可能性がある
+    // ため、ホーム復帰時に最近の記録を更新する。
+    _refreshRecentRecords();
   }
 
   /// v3: 入力ソース種別選択シートを開き、選択種別の入口アクションを実行する。
