@@ -10,7 +10,7 @@
 //
 // WHY(kAppVersion): リードの呼称が kAppVersion だったため、この名前で公開する
 // （バックアップ manifest の appVersion フィールドとは別物）。
-const String kAppVersion = '1.0.4+5';
+const String kAppVersion = '1.0.5+6';
 
 // アプリ名とリポジトリ URL（タスク 01a22223・ホーム最下部のフッター）。
 //

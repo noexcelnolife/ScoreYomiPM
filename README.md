@@ -93,6 +93,7 @@ HCのリザルトをカメラで読み取り、保存し、ホーム画面に戻
 | 共有からの取り込み | 他アプリから画像を共有するとこのアプリで受け取れる |
 | 撮影ガイド枠 | リザルト画面全体を収めるための枠をカメラ画面に重ねて表示 |
 | 失効ガイド | プレーシェア画像が一定期間で見られなくなることをホーム画面に常時表示 |
+| 先に保存 | 画像を取り込むと、OCR を始める前に「未確定」の記録として保存する。読み取りに時間がかかる環境で途中終了しても写真は残り、記録詳細の「再OCR」または「修正」から復帰できる |
 
 ### 読み取り（OCR）
 
@@ -184,7 +185,7 @@ flutter run
 flutter build apk --release
 ```
 
-出力は `build/app/outputs/flutter-apk/app-release.apk`。AAB が必要な場合は `flutter build appbundle`（出力は `build/app/outputs/bundle/release/app-release.aab`）。バージョンは `pubspec.yaml` の `version`（現在 `1.0.4+5`）がそのまま `versionName` / `versionCode` になる。
+出力は `build/app/outputs/flutter-apk/app-release.apk`。AAB が必要な場合は `flutter build appbundle`（出力は `build/app/outputs/bundle/release/app-release.aab`）。バージョンは `pubspec.yaml` の `version`（現在 `1.0.5+6`）がそのまま `versionName` / `versionCode` になる。
 
 ### リリースビルドに関する注意
 
