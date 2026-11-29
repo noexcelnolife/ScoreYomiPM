@@ -8,6 +8,7 @@ import '../data/memo_template_repository.dart';
 import '../data/play_record.dart';
 import '../data/play_record_repository.dart';
 import '../ocr/ocr_engine.dart';
+import '../ocr/ocr_image_normalizer.dart';
 import '../ocr/pipeline.dart';
 import '../ocr/song_repository.dart';
 import 'difficulty_color.dart';
@@ -666,11 +667,21 @@ class _PlayRecordDetailScreenState extends State<PlayRecordDetailScreen> {
       if (sourceBytes == null || sourceBytes.isEmpty) {
         throw StateError('原画像が見つかりません（写真なしレコード）');
       }
+      // WHY(ここでも長辺を落とすか・OCR-MEM-2): 保存済み記録の再 OCR は
+      // home_screen._runOcrAndNavigate を通らない別入口（OcrPipeline を直接
+      // 構築する 2 箇所のうちの 1 つ）。P0 導入前に取り込んだ 12 MP 写真が
+      // 残っている記録では、同じ多重デコードで Web のタブが OOM kill される。
+      // WHY(記録を書き換えないか): 縮小版は OCR の入力にだけ使う。保存済みの
+      // 原画像（一覧・詳細の表示とバックアップの対象）はそのまま維持する。
+      final Uint8List ocrBytes = await capForOcr(sourceBytes);
+      if (!mounted) {
+        return;
+      }
       // WHY(バイト列のまま渡すか): パイプラインの入口はバイト列。以前はここで
       // 一時ファイルへ書き出して渡していたが、Web には `dart:io` が無く、
       // Android でも「書く→読む→消す」の往復が増えるだけだった。
       final OcrPipelineContext pipelineContext = await pipeline.run(
-        sourceBytes,
+        ocrBytes,
         sourcePath: record.resultImagePath,
       );
       if (!mounted) {
