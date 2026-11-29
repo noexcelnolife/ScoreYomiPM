@@ -1,6 +1,6 @@
 # GitHub Pages への公開。
 #
-# WHY 自動デプロイの契機を main だけにするか（案B・2026-11-28）: feature/web 開発当時は
+# WHY 自動デプロイの契機を main だけにするか（案B・2026-11-29）: feature/web 開発当時は
 # 既定ブランチ main にこのファイルが無く、workflow_dispatch は起動できなかった（API は 404）。
 # そのため push トリガを feature/web に置いていた。main へ載った現在はその制約が解消したので、
 # 公開元を main に一本化する。feature/web を併記しないのは concurrency が
