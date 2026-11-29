@@ -1,9 +1,11 @@
 # GitHub Pages への公開。
 #
-# WHY push でも起動するか（D-W19）: workflow_dispatch は**既定ブランチにワークフローが無いと
-# 起動できない**（API は 404）。このワークフローは main に載せない方針なので、main に載るまでの
-# あいだは feature/web への push でも起動できるようにする。壊れたビルドは build ジョブで
-# 止まり、upload/deploy まで進まないため、壊れたものが公開されることはない。
+# WHY 自動デプロイの契機を main だけにするか（案B・2026-11-28）: feature/web 開発当時は
+# 既定ブランチ main にこのファイルが無く、workflow_dispatch は起動できなかった（API は 404）。
+# そのため push トリガを feature/web に置いていた。main へ載った現在はその制約が解消したので、
+# 公開元を main に一本化する。feature/web を併記しないのは concurrency が
+# cancel-in-progress: false のためで、2 系統から公開すると古いデプロイが後着で新しいものを
+# 巻き戻し得る。任意ブランチを検証したいときは workflow_dispatch の ref 入力を使う。
 #
 # WHY tool/build_web.mjs を通すか: Web ビルドは 3 つの前提を同時に満たさないと壊れる（D-W17）。
 #   1. OCR 資産の生成（web/ocr_vendor/ は追跡外）
@@ -15,7 +17,7 @@ name: Deploy Web
 on:
   push:
     branches:
-      - feature/web
+      - main
     # 文書だけの変更でデプロイし直さない。ワークフロー自体の変更は除外しない。
     paths-ignore:
       - '**/*.md'
