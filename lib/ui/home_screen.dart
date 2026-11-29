@@ -18,6 +18,7 @@ import '../data/play_record_repository.dart';
 import '../models/ocr_models.dart';
 import '../ocr/field_extractor.dart';
 import '../ocr/ocr_engine.dart';
+import '../ocr/ocr_image_normalizer.dart';
 import '../ocr/pipeline.dart';
 import '../ocr/song_entry.dart';
 import '../ocr/song_repository.dart';
@@ -481,17 +482,28 @@ class _HomeScreenState extends State<HomeScreen> {
     String? initialMachine,
     String? sourcePath,
   }) async {
+    // WHY(入口で 1 回だけ縮小するか・OCR-MEM): ギャラリー / 撮影画面 /
+    // image_picker カメラ / 共有インテントの 4 経路は、すべてこのメソッドを
+    // 通って OCR に入る（呼び出しは 4 箇所）。ここで長辺を 2048 に落とすと、
+    // 以降のプレビュー（`Image.memory` のフルデコード）・OCR の多重クロップ・
+    // 保存される画像データが同じ縮小版になる。12 MP の写真を素で通すと
+    // フルデコードだけで RGBA 48 MB、クロップで数百 MB を同時に確保し、
+    // Web ではタブが OOM kill される。
+    final Uint8List capped = await capForOcr(imageBytes);
+    if (!mounted) {
+      return;
+    }
     setState(() {
       // WHY(バイト列で持つか): 取り込み経路はすでにバイト列なので、プレビュー
       // だけのために `dart:io` の File を作り直す必要が無い。ブラウザには
       // File が存在せず（`File(picked.path)` は実行時に失敗する）、
       // パスの有無でプレビューの有無が変わるのも望ましくない。
-      _selectedPreviewBytes = imageBytes;
+      _selectedPreviewBytes = capped;
       _phase = _HomePhase.running;
       _errorMessage = null;
     });
     final _OcrRunOutcome outcome = await _runOcr(
-      imageBytes,
+      capped,
       layoutHint: layoutHint,
       sourcePath: sourcePath,
     );
@@ -518,7 +530,7 @@ class _HomeScreenState extends State<HomeScreen> {
           // await すると、画面が出るまでディスク待ちになる。読むのは遷移先
           // （プレビュー表示と保存の直前）に任せ、関数だけ渡す。
           // 入力はすでにバイト列なので、読み直しではなく同じ値を渡すだけ。
-          loadImageBytes: () async => imageBytes,
+          loadImageBytes: () async => capped,
           pageResult: pageResult,
           extractionResult: outcome.extractionResult,
           songMatchResult: outcome.songMatchResult,

@@ -13,6 +13,7 @@ import 'dart:ui' as ui;
 
 import '../models/ocr_models.dart';
 import 'contrast_preprocess.dart';
+import 'crop_scale.dart';
 import 'ocr_engine.dart';
 
 /// 実際の推論を担う境界（実装は Web 側の JS 呼び出し）。
@@ -231,6 +232,11 @@ class PaddleOcrEngine extends OcrEngine {
       if (srcRect.isEmpty) {
         throw ArgumentError.value(region, 'region', 'is outside the image');
       }
+      // WHY(実効倍率に落とすか・OCR-MEM): 画素数上限を超える領域は、そのまま
+      // pixelScale 倍で描くと RGBA で数百 MB を確保してしまう。拡大率だけを
+      // 下げ、等倍は必ず残す（判定数値など小領域の 3.0 は維持される）。
+      // 呼び出し側（region_ocr）の failures キーは仕様値 pixelScale のまま。
+      final double scale = resolveCropScale(srcRect.size, pixelScale);
       final recorder = ui.PictureRecorder();
       final canvas = ui.Canvas(recorder);
       canvas.drawImageRect(
@@ -239,16 +245,16 @@ class PaddleOcrEngine extends OcrEngine {
         ui.Rect.fromLTWH(
           0,
           0,
-          srcRect.width * pixelScale,
-          srcRect.height * pixelScale,
+          srcRect.width * scale,
+          srcRect.height * scale,
         ),
         ui.Paint(),
       );
       final picture = recorder.endRecording();
       try {
         return await picture.toImage(
-          (srcRect.width * pixelScale).round(),
-          (srcRect.height * pixelScale).round(),
+          (srcRect.width * scale).round(),
+          (srcRect.height * scale).round(),
         );
       } finally {
         picture.dispose();
