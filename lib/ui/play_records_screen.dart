@@ -34,6 +34,7 @@ class PlayRecordsScreen extends StatefulWidget {
     this.mainSongRepository,
     this.additionalSongRepository,
     this.memoTemplateRepository,
+    this.initialQuery,
   });
 
   /// 記録の保存先。
@@ -51,6 +52,14 @@ class PlayRecordsScreen extends StatefulWidget {
   /// メモのテンプレート供給元（詳細画面の「修正」へ経由渡し・任意）。
   final MemoTemplateRepository? memoTemplateRepository;
 
+  /// 開いた直後に検索欄へ入れておく曲名（任意）。
+  ///
+  /// WHY(遷移元から検索語を引き継ぐか・SEARCH-SAME-SONG): 記録詳細の
+  /// 「この曲の記録を検索」から来た場合、同じ曲で絞り込まれた一覧を最初から
+  /// 見せたい。判定は既存の [_normalizedQuery] / [_matchesQuery] をそのまま
+  /// 使うため、ここは初期入力値の供給に徹する。
+  final String? initialQuery;
+
   /// この画面への [MaterialPageRoute] を生成する。
   static Route<void> route({
     required PlayRecordRepository playRecordRepository,
@@ -58,6 +67,7 @@ class PlayRecordsScreen extends StatefulWidget {
     SongRepository? mainSongRepository,
     SongRepository? additionalSongRepository,
     MemoTemplateRepository? memoTemplateRepository,
+    String? initialQuery,
   }) {
     return MaterialPageRoute<void>(
       builder: (_) => PlayRecordsScreen(
@@ -66,6 +76,7 @@ class PlayRecordsScreen extends StatefulWidget {
         mainSongRepository: mainSongRepository,
         additionalSongRepository: additionalSongRepository,
         memoTemplateRepository: memoTemplateRepository,
+        initialQuery: initialQuery,
       ),
     );
   }
@@ -112,6 +123,14 @@ class _PlayRecordsScreenState extends State<PlayRecordsScreen> {
   @override
   void initState() {
     super.initState();
+    // WHY(初期値をここで入れるか・SEARCH-SAME-SONG): _query と
+    // _searchController は「1 つの真実源」として揃える約束（上のコメント）。
+    // 片方だけ設定すると表示と絞り込みがずれるため、必ず両方を設定する。
+    final String initialQuery = widget.initialQuery?.trim() ?? '';
+    if (initialQuery.isNotEmpty) {
+      _query = initialQuery;
+      _searchController.text = initialQuery;
+    }
     _reload();
   }
 

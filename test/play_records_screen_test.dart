@@ -473,4 +473,64 @@ void main() {
     expect(find.text('記録詳細'), findsOneWidget);
     expect(find.text('古い高得点'), findsOneWidget);
   });
+
+  // SEARCH-SAME-SONG: 記録詳細から検索語を引き継いだ状態で開く。
+  testWidgets('initialQuery 指定時は初回表示から絞り込まれ、検索欄にも入っている', (
+    WidgetTester tester,
+  ) async {
+    final File image = createTestImageFile();
+    final FakePlayRecordRepository repository = FakePlayRecordRepository()
+      ..store['s-1'] = _record(
+        image,
+        id: 's-1',
+        playedAt: DateTime(2026, 11, 22),
+        songName: '同じ曲',
+        status: PlayRecordStatus.confirmed,
+      )
+      ..store['s-2'] = _record(
+        image,
+        id: 's-2',
+        playedAt: DateTime(2026, 11, 23),
+        songName: '同じ曲',
+        status: PlayRecordStatus.confirmed,
+      )
+      ..store['s-3'] = _record(
+        image,
+        id: 's-3',
+        playedAt: DateTime(2026, 11, 24),
+        songName: '別の曲',
+        status: PlayRecordStatus.confirmed,
+      );
+
+    await tester.pumpWidget(
+      _wrap(
+        PlayRecordsScreen(
+          playRecordRepository: repository,
+          ocrEngine: FakeOcrEngine(),
+          // 前後の空白は trim されることも合わせて固定する。
+          initialQuery: '  同じ曲  ',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 検索欄に初期値が入っている。
+    final TextField field = tester.widget<TextField>(
+      find.byKey(const ValueKey<String>('records-search-field')),
+    );
+    expect(field.controller?.text, '同じ曲');
+    // 初回から絞り込まれている。
+    expect(
+      find.byKey(const ValueKey<String>('record-row-s-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('record-row-s-2')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('record-row-s-3')),
+      findsNothing,
+    );
+  });
 }

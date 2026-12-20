@@ -15,6 +15,7 @@ import 'difficulty_color.dart';
 import 'file_export_gateway.dart';
 import 'image_export.dart';
 import 'ocr_result_screen.dart';
+import 'play_records_screen.dart';
 import 'share_gateway.dart';
 import 'song_title_live_search.dart';
 
@@ -480,6 +481,9 @@ class _PlayRecordDetailScreenState extends State<PlayRecordDetailScreen> {
               '曲名',
               record.songName ?? '（曲名未入力）',
               selectable: record.songName != null,
+              valueWidget: _canSearchSameSong(record)
+                  ? _songNameValue(record.songName!)
+                  : null,
             ),
             _fieldRow(
               'スコア',
@@ -573,6 +577,57 @@ class _PlayRecordDetailScreenState extends State<PlayRecordDetailScreen> {
           const Chip(label: Text('自己ベスト')),
         ],
       ],
+    );
+  }
+
+  /// 曲名の値 + 「この曲の記録を検索」ボタン（SEARCH-SAME-SONG）。
+  ///
+  /// WHY(Expanded で曲名を包むか): 曲名は長くなり得る。Expanded で折り返させ、
+  /// ボタン幅を固定しておけば横 overflow しない。
+  /// WHY(ラベルボタンでなくアイコンか): ラベル列が固定 110dp で、360dp 幅では
+  /// 値の領域が約 194dp しかない。日本語 5 文字の TextButton を置くと曲名の
+  /// 表示幅が 84dp 程度まで潰れる。検索アイコン + tooltip なら曲名の可読性を
+  /// 保ったまま操作を提示でき、tooltip が「この曲の記録を検索」の名乗りを担う。
+  Widget _songNameValue(String songName) {
+    return Row(
+      children: <Widget>[
+        // 曲名はコピー対象（01a20b17）。Row 化しても SelectableText のまま残す。
+        Expanded(child: SelectableText(songName)),
+        const SizedBox(width: 8),
+        IconButton.filledTonal(
+          key: const ValueKey<String>('search-same-song-records-button'),
+          icon: const Icon(Icons.search),
+          tooltip: 'この曲の記録を検索',
+          visualDensity: VisualDensity.compact,
+          onPressed: () => _openSameSongRecords(songName),
+        ),
+      ],
+    );
+  }
+
+  /// 曲名が実質入力されているときだけ検索ボタンを出す判定。
+  ///
+  /// WHY(空白のみを除外するか): 未確定レコードの曲名は null だが、空文字や
+  /// 空白だけの値も保存され得る。検索語が無いのにボタンを出すと、押しても
+  /// 絞り込まれない導線になる。
+  bool _canSearchSameSong(PlayRecord record) =>
+      record.songName != null && record.songName!.trim().isNotEmpty;
+
+  /// 同じ曲名の記録に絞った一覧を開く（SEARCH-SAME-SONG）。
+  ///
+  /// WHY(一覧画面へ検索語を渡すだけか): 絞り込みは一覧画面の既存検索
+  /// （[_normalizedQuery] / [_matchesQuery] = 大小無視の contains）が担う。
+  /// ここで一致判定を再実装すると 2 か所でずれるため、検索語の受け渡しに徹する。
+  Future<void> _openSameSongRecords(String songName) async {
+    await Navigator.of(context).push(
+      PlayRecordsScreen.route(
+        initialQuery: songName,
+        playRecordRepository: widget.playRecordRepository,
+        ocrEngine: widget.ocrEngine,
+        mainSongRepository: widget.mainSongRepository,
+        additionalSongRepository: widget.additionalSongRepository,
+        memoTemplateRepository: widget.memoTemplateRepository,
+      ),
     );
   }
 

@@ -20,6 +20,7 @@ import 'package:scoreyomipm/models/ocr_models.dart';
 import 'package:scoreyomipm/ocr/ocr_engine.dart';
 import 'package:scoreyomipm/ui/ocr_result_screen.dart';
 import 'package:scoreyomipm/ui/play_record_detail_screen.dart';
+import 'package:scoreyomipm/ui/play_records_screen.dart';
 
 import 'fake_ocr_engine.dart';
 import 'fake_play_record_repository.dart';
@@ -476,6 +477,83 @@ void main() {
       );
       expect(frame.height, 240);
     });
+  });
+
+  // SEARCH-SAME-SONG: 曲名の横の「この曲の記録を検索」ボタン。
+  testWidgets('曲名ありなら検索ボタンが出て、タップでその曲だけの一覧へ遷移する', (
+    WidgetTester tester,
+  ) async {
+    final FakePlayRecordRepository repository = _imageRepository()
+      ..store['r-1'] = _fullRecord()
+      ..store['r-2'] = _recordWithScore(
+        id: 'r-2',
+        songName: 'テスト曲',
+        score: 90000,
+        playedAt: DateTime(2026, 11, 23),
+      )
+      ..store['r-3'] = _recordWithScore(
+        id: 'r-3',
+        songName: '別の曲',
+        score: 80000,
+        playedAt: DateTime(2026, 11, 24),
+      );
+
+    await tester.pumpWidget(
+      _wrapWithEntry(
+        repository: repository,
+        ocrEngine: FakeOcrEngine(),
+        recordId: 'r-1',
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    final Finder button = find.byKey(
+      const ValueKey<String>('search-same-song-records-button'),
+    );
+    expect(button, findsOneWidget);
+    expect(find.byTooltip('この曲の記録を検索'), findsOneWidget);
+
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+
+    // 一覧へ遷移し、同じ曲名の 2 件だけが並ぶ（別の曲は出ない）。
+    expect(find.byType(PlayRecordsScreen), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('record-row-r-1')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('record-row-r-2')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey<String>('record-row-r-3')),
+      findsNothing,
+    );
+    // 検索欄にも曲名が引き継がれている。
+    final TextField field = tester.widget<TextField>(
+      find.byKey(const ValueKey<String>('records-search-field')),
+    );
+    expect(field.controller?.text, 'テスト曲');
+  });
+
+  testWidgets('曲名が未入力（未確定）なら検索ボタンを出さない', (WidgetTester tester) async {
+    await tester.pumpWidget(
+      _wrapWithEntry(
+        repository: _imageRepository()..store['r-2'] = _blankRecord(),
+        ocrEngine: FakeOcrEngine(),
+        recordId: 'r-2',
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('（曲名未入力）'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey<String>('search-same-song-records-button')),
+      findsNothing,
+    );
   });
 }
 
