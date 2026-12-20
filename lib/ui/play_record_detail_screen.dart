@@ -591,7 +591,9 @@ class _PlayRecordDetailScreenState extends State<PlayRecordDetailScreen> {
   Widget _songNameValue(String songName) {
     return Row(
       children: <Widget>[
-        // 曲名はコピー対象（01a20b17）。Row 化しても SelectableText のまま残す。
+        // WHY(SelectableText を維持するか): 曲名は長押しでコピーしたい値で、
+        // _fieldRow の selectable 指定もそれを意図している。Row 化を機に Text へ
+        // 変えると、コピーできていた値がコピーできなくなる。
         Expanded(child: SelectableText(songName)),
         const SizedBox(width: 8),
         IconButton.filledTonal(
