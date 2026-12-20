@@ -21,7 +21,7 @@
 
 PWA（Progressive Web App）に対応している。対応ブラウザで開くとホーム画面に追加でき、単体アプリのように起動する（Android の Chrome ならメニューの「アプリをインストール」または「ホーム画面に追加」）。
 
-一度開いたあとは圏外でも起動でき、一度オンラインでOCRを行った後はオフラインでもOCR可能、ブラウザ内に記録を保存する。ただし、メモリ制限のため **OCR中にクラッシュすることがあり、またOCRはアプリ版に比べて遅い** 。万が一クラッシュした場合は画像のみ保存されているので、記録詳細画面から再OCRか画像を見ながら手入力していただきたい。
+一度開いたあとは圏外でも起動でき、一度オンラインでOCRを行った後はオフラインでもOCR可能、ブラウザ内に記録を保存する。ただし、メモリ制限のため **OCR中にクラッシュすることがあり、またOCRはアプリ版に比べて遅い**。万が一クラッシュした場合は画像のみ保存されているので、記録詳細画面から再OCRか画像を見ながら手入力していただきたい。
 
 ## アプリの概要
 
@@ -135,6 +135,7 @@ HCのリザルトをカメラで読み取り、保存し、ホーム画面に戻
 | 並び替え | 実施日の新しい順 / スコアの高い順 |
 | 自己ベスト | 曲名と難易度の組み合わせごとに自己ベストを判定して表示 |
 | 記録詳細 | 全項目の表示、リザルト画像の表示（拡大・移動可）、テキストの選択コピー、原画像のアプリ外への書き出し・共有 |
+| この曲の記録を検索 | 記録詳細の曲名の横の検索ボタンから、同じ曲名の記録だけに絞った一覧を開く |
 | 修正・削除 | 記録の編集と削除 |
 | 未確定レコード | OCR に失敗しても画像付きで残し、あとから再 OCR や手入力ができる |
 
@@ -185,7 +186,7 @@ flutter run
 flutter build apk --release
 ```
 
-出力は `build/app/outputs/flutter-apk/app-release.apk`。AAB が必要な場合は `flutter build appbundle`（出力は `build/app/outputs/bundle/release/app-release.aab`）。バージョンは `pubspec.yaml` の `version`（現在 `1.0.5+6`）がそのまま `versionName` / `versionCode` になる。
+出力は `build/app/outputs/flutter-apk/app-release.apk`。AAB が必要な場合は `flutter build appbundle`（出力は `build/app/outputs/bundle/release/app-release.aab`）。バージョンは `pubspec.yaml` の `version`（現在 `1.0.6+7`）がそのまま `versionName` / `versionCode` になる。
 
 ### リリースビルドに関する注意
 
